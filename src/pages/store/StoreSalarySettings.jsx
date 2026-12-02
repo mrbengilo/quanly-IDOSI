@@ -6,6 +6,7 @@ import {
   STORE_SALARY_CONFIG_IDENTIFIER_COLLISION,
   defaultStoreFullTimeSalaryPolicy,
   effectiveStoreSalaryConfig,
+  isLinkedHourlyStoreProfile,
 } from '../../domain/storeTieredPayroll'
 import { useApp } from '../../state/AppContext'
 import { money, operationalIdentifierRecordMatch, today } from '../../utils'
@@ -18,6 +19,7 @@ const isActiveFullTimeStoreEmployee = (employee, stores, store) => (
   operationalIdentifierRecordMatch(stores, employee?.storeId, storeIdentifiers).record === store
   && normalize(employee?.unit || employee?.unitType || 'store') === 'store'
   && normalize(employee?.employmentType) === 'full-time'
+  && !isLinkedHourlyStoreProfile(employee)
   && !employee?.deletedAt
   && !['đã nghỉ việc', 'inactive'].includes(normalize(employee?.status))
 )

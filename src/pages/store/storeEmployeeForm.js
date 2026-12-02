@@ -98,6 +98,9 @@ export function validateStoreEmployee(form, employees, editingId, requiresPasswo
   const linkedEmployeeId = String(options.linkedEmployeeId || form.linkedEmployeeId || '').trim()
   const credentialsReadOnly = Boolean(options.credentialsReadOnly)
   const errors = []
+  if (linkedEmployeeId && ![STORE_EMPLOYMENT_TYPE.FULL_TIME, STORE_EMPLOYMENT_TYPE.PART_TIME].includes(
+    normalizeCanonicalStoreEmploymentType(form.employmentType),
+  )) errors.push('Chọn loại nhân viên Full-Time hoặc Part-Time.')
   const hourlyEmployee = Boolean(linkedEmployeeId) || isHourlyStoreEmployee(form.employmentType)
   const required = linkedEmployeeId
     ? [['Mã nhân viên', form.id], ['Lương theo giờ', form.salary], ['Cửa hàng', form.storeId]]
@@ -127,7 +130,7 @@ export function validateStoreEmployee(form, employees, editingId, requiresPasswo
   if (!linkedEmployeeId && !/^\d{4}-\d{2}-\d{2}$/u.test(String(form.startDate || ''))) errors.push('Ngày bắt đầu làm không hợp lệ.')
   if (!linkedEmployeeId && requireIdentityImages && !form.identityImages?.front) errors.push('Hình ảnh mặt trước CCCD là trường bắt buộc.')
   if (!linkedEmployeeId && requireIdentityImages && !form.identityImages?.back) errors.push('Hình ảnh mặt sau CCCD là trường bắt buộc.')
-  if (!Number.isFinite(parseStoreMoneyInput(form.salary)) || parseStoreMoneyInput(form.salary) <= 0) {
+  if (!Number.isSafeInteger(parseStoreMoneyInput(form.salary)) || parseStoreMoneyInput(form.salary) <= 0) {
     if (hourlyEmployee) errors.push('Lương theo giờ phải là số lớn hơn 0.')
   }
   if (!linkedEmployeeId && (!Number.isInteger(Number(form.age)) || Number(form.age) < 16 || Number(form.age) > 100)) {
@@ -151,17 +154,28 @@ export function validateStoreEmployee(form, employees, editingId, requiresPasswo
 
 export const buildStoreEmployeePayload = (form, { storeId } = {}) => {
   const linkedEmployeeId = String(form.linkedEmployeeId || '').trim()
+  const employmentType = normalizeStoreEmploymentType(form.employmentType)
+  if (linkedEmployeeId) {
+    return {
+      linkedEmployeeId,
+      id: form.id.trim(),
+      unit: 'store',
+      storeId,
+      employmentType,
+      hourlyRate: parseStoreMoneyInput(form.salary),
+      status: form.status,
+    }
+  }
   const addressDetails = {
     province: form.province.trim(),
     ward: form.ward.trim(),
     street: form.street.trim(),
   }
-  const hourlyEmployee = Boolean(linkedEmployeeId) || isHourlyStoreEmployee(form.employmentType)
+  const hourlyEmployee = isHourlyStoreEmployee(form.employmentType)
   const hourlyRate = hourlyEmployee ? parseStoreMoneyInput(form.salary) : 0
-  const employmentType = linkedEmployeeId ? 'Part-Time' : normalizeStoreEmploymentType(form.employmentType)
   const position = form.position.trim() || 'Nhân viên bán hàng'
   const identityImages = freshIdentityImages(form.identityImages)
-  const payload = {
+  return {
     id: form.id.trim(),
     code: form.id.trim(),
     employeeCode: form.id.trim(),
@@ -202,34 +216,4 @@ export const buildStoreEmployeePayload = (form, { storeId } = {}) => {
     ...(form.password ? { password: form.password } : {}),
     ...(Object.keys(identityImages).length ? { identityImages } : {}),
   }
-  return linkedEmployeeId ? {
-    linkedEmployeeId,
-    id: payload.id,
-    code: payload.code,
-    employeeCode: payload.employeeCode,
-    storeId,
-    unit: 'store',
-    startDate: payload.startDate,
-    joinDate: payload.joinDate,
-    salary: payload.salary,
-    payBasis: payload.payBasis,
-    salaryBasis: payload.salaryBasis,
-    salaryUnit: payload.salaryUnit,
-    monthlySalary: payload.monthlySalary,
-    baseSalary: payload.baseSalary,
-    hourlyRate: payload.hourlyRate,
-    standardWorkDays: payload.standardWorkDays,
-    requiredMonthlyHours: payload.requiredMonthlyHours,
-    payFormula: payload.payFormula,
-    compensationVersion: payload.compensationVersion,
-    currency: payload.currency,
-    employmentType: payload.employmentType,
-    employeeType: payload.employeeType,
-    position: payload.position,
-    workPosition: payload.workPosition,
-    role: payload.role,
-    shortRole: payload.shortRole,
-    age: payload.age,
-    status: payload.status,
-  } : payload
 }

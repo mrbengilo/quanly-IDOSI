@@ -57,6 +57,7 @@ import {
 import { applyAdvanceToNetPay, applyViolationWaterfall } from '../src/domain/compensationSettlement.js'
 import { isPayrollPeriodActionable, payrollPeriodActionDate } from '../src/domain/payrollPeriodLifecycle.js'
 import { revenueBonusEligibility } from '../src/domain/revenueBonusEligibility.js'
+import { canonicalEmployeeStatus, EMPLOYEE_STATUS } from '../src/domain/employeeStatus.js'
 import {
   STORE_EMPLOYMENT_TYPE,
   STORE_FULL_TIME_THRESHOLD_HOURS,
@@ -67,6 +68,7 @@ import {
   classifyStorePayrollPolicy,
   defaultStoreTieredRates,
   effectiveStoreSalaryConfig,
+  isLinkedHourlyStoreProfile,
   normalizeStoreEmploymentType,
   normalizeStoreSalaryConfig,
   storeIsOperational,
@@ -2429,7 +2431,8 @@ const initialStateCollectionsForUser = (user, sessionContextState = {}) => {
   if (user?.role === 'business_support') return INITIAL_BUSINESS_SUPPORT_STATE_COLLECTIONS
   if (user?.role === 'store_manager') return INITIAL_STORE_MANAGER_STATE_COLLECTIONS
   if (user?.role === 'employee') {
-    const profile = actorRoleEmployeeProfile(sessionContextState, user)
+    if (sameIdentifier(user.store_id, OFFICE_STORE_ID)) return INITIAL_OFFICE_EMPLOYEE_STATE_COLLECTIONS
+    const profile = actorRoleEmployeeProfile(sessionContextState, { employee_id: user.employee_id })
     return employeeUnit(profile) === 'office'
       ? INITIAL_OFFICE_EMPLOYEE_STATE_COLLECTIONS
       : INITIAL_STORE_EMPLOYEE_STATE_COLLECTIONS
@@ -3579,6 +3582,7 @@ const availableRoleOptionsForUser = async (db, user, preloadedState = null) => {
       ...option,
       storeId: virtualStoreId || String(store?.id || rawStoreId || '').trim() || null,
       employeeId: employeeProfileIdentifier(employee) || rawEmployeeId || null,
+      ...(store?.name ? { storeName: store.name } : {}),
     }
     if (options.some((current) => roleOptionKey(current) === roleOptionKey(canonical))) return
     options.push(canonical)
@@ -3622,7 +3626,8 @@ const availableRoleOptionsForUser = async (db, user, preloadedState = null) => {
     label: 'Quản lý CH',
     profileName: profile.name || '',
   }))
-  linkedStoreProfiles.forEach((profile) => add({
+  linkedStoreProfiles.filter((profile) => !profile.linkedEmployeeId
+    || canonicalEmployeeStatus(profile.status) === EMPLOYEE_STATUS.ACTIVE).forEach((profile) => add({
     role: 'employee',
     storeId: profile.storeId || null,
     employeeId: profile.id || profile.code || null,
@@ -3636,8 +3641,13 @@ const availableRoleOptionsForUser = async (db, user, preloadedState = null) => {
   return options.sort((left, right) => (order[left.role] ?? 9) - (order[right.role] ?? 9))
 }
 
-const resolveSessionRole = async (db, session, preloadedState = null) => {
-  const options = await availableRoleOptionsForUser(db, session, preloadedState)
+const resolveSessionRole = async (db, session, preloadedState = null, scoped = false) => {
+  // A store snapshot can omit the other roles of the same account, including
+  // the office profile when the store role is active and vice versa.
+  const roleState = scoped && (session.role === 'business_support' || sameIdentifier(session.store_id, OFFICE_STORE_ID))
+    ? parseStoredJson((await loadStateCollections(db, 'global', ['stores', 'employees']))?.value_json, {})
+    : preloadedState
+  const options = await availableRoleOptionsForUser(db, session, roleState)
   const selected = matchingSessionRoleOption(options, {
     role: session.active_role,
     storeId: session.active_store_id,
@@ -3722,6 +3732,7 @@ const requireSession = async (request, db, context, {
 
   let globalStateRow = null
   let globalState = null
+  let canUseScopedSession = false
   if (session.role !== 'admin') {
     const candidateRole = String(session.active_role || session.role || '')
     const candidateStoreId = String(session.active_store_id || session.store_id || '').trim()
@@ -3731,7 +3742,7 @@ const requireSession = async (request, db, context, {
           ? EMPLOYEE_SESSION_CONTEXT_STATE_COLLECTIONS
           : stateCollections)
       : null
-    const canUseScopedSession = Boolean(requestedCollections)
+    canUseScopedSession = Boolean(requestedCollections)
       && typeof db?.readStoreStateSnapshot === 'function'
       && ['store_manager', 'employee'].includes(candidateRole)
       && Boolean(candidateStoreId)
@@ -3745,7 +3756,7 @@ const requireSession = async (request, db, context, {
         : await loadState(db, 'global')
     globalState = parseStoredJson(globalStateRow?.value_json, {})
   }
-  const assumed = await resolveSessionRole(db, session, globalState)
+  const assumed = await resolveSessionRole(db, session, globalState, canUseScopedSession)
   const effective = await resolveEffectiveEmployeeStore(db, assumed, context.now, globalState)
   if (globalStateRow) {
     Object.defineProperty(effective, '_globalStateRow', { value: globalStateRow, enumerable: false })
@@ -4429,11 +4440,12 @@ const requireStateReadSession = async (request, db, context, { compactSession = 
   const candidateRole = String(session.active_role || session.role || '')
   const candidateStoreId = String(session.active_store_id || session.store_id || '').trim()
   const candidateEmployeeId = String(session.active_employee_id || session.employee_id || '').trim()
-  const operationalRow = ['store_manager', 'employee'].includes(candidateRole) && candidateStoreId
+  const scoped = ['store_manager', 'employee'].includes(candidateRole) && Boolean(candidateStoreId)
+  const operationalRow = scoped
     ? await loadStoreState(db, 'global', candidateStoreId, candidateEmployeeId, compactSession ? 'session-identity' : 'session')
     : await loadStateCollections(db, 'global', SESSION_CONTEXT_STATE_COLLECTIONS)
   const operationalState = parseStoredJson(operationalRow?.value_json, {})
-  const assumed = await resolveSessionRole(db, session, operationalState)
+  const assumed = await resolveSessionRole(db, session, operationalState, scoped && typeof db.readStoreStateSnapshot === 'function')
   const effective = await resolveEffectiveEmployeeStore(db, assumed, context.now, operationalState)
   if (operationalRow) {
     Object.defineProperty(effective, '_globalStateRow', { value: operationalRow, enumerable: false })
@@ -8195,6 +8207,62 @@ const assertOperationalStoreAccess = (actor, storeId) => {
   }
 }
 
+const availableStoreLinkSource = (profile, unit = employeeUnit(profile)) => (
+  employeeUnit(profile) === unit && !profile.deletedAt
+  && canonicalEmployeeStatus(profile.status) === EMPLOYEE_STATUS.ACTIVE
+)
+
+const hasLinkedStoreProfile = (employees, sourceId, storeId) => employees.some((profile) => (
+  employeeUnit(profile) === 'store' && !profile.deletedAt
+  && sameIdentifier(profile.storeId, storeId) && sameIdentifier(profile.linkedEmployeeId, sourceId)
+))
+
+const getStoreEmployeeSources = async (request, env, context, url) => {
+  const db = getDatabase(env)
+  const actor = await requireStateReadSession(request, db, context)
+  assertOperationsRole(actor, 'Tài khoản không có quyền thêm nhân viên cửa hàng.')
+  if (actor.needs_role_selection) throw new ApiError(403, 'ROLE_SELECTION_REQUIRED', 'Vui lòng chọn vai trò đăng nhập.')
+  const unit = String(url.searchParams.get('unit') || '')
+  if (!['office', 'business_support'].includes(unit)) {
+    throw new ApiError(400, 'EMPLOYEE_SOURCE_INVALID', 'Nguồn nhân viên không hợp lệ.')
+  }
+  const requestedStoreId = String(url.searchParams.get('storeId') || '').trim()
+  assertOperationalStoreAccess(actor, requestedStoreId)
+  const [row, users] = await Promise.all([
+    loadStateCollections(db, 'global', ['stores', 'employees']),
+    all(db, `SELECT employee_id FROM users WHERE status = 'active'
+      AND role IN ('employee', 'business_support', 'store_manager') AND employee_id IS NOT NULL`),
+  ])
+  const state = parseStoredJson(row?.value_json, {})
+  assertNoCaseCollidingOperationalIdentifiers(state)
+  const store = requireActivePhysicalStore(state, requestedStoreId)
+  const employees = Array.isArray(state.employees) ? state.employees : []
+  const activeAccounts = new Set(users.map((user) => normalizeIdentifierKey(user.employee_id)))
+  const sources = employees.filter((profile) => {
+    const id = employeeProfileIdentifier(profile)
+    return id && availableStoreLinkSource(profile, unit) && activeAccounts.has(normalizeIdentifierKey(id))
+      && !hasLinkedStoreProfile(employees, id, store.id)
+  })
+  const requestedEmployeeId = String(url.searchParams.get('employeeId') || '').trim()
+  if (!requestedEmployeeId) {
+    return jsonResponse(apiPayload(context, { employees: sources.map((profile) => ({
+      id: employeeProfileIdentifier(profile), name: profile.name,
+    })) }))
+  }
+  const profile = sources.find((record) => sameIdentifier(employeeProfileIdentifier(record), requestedEmployeeId))
+  if (!profile) throw new ApiError(404, 'LINKED_EMPLOYEE_NOT_FOUND', 'Hồ sơ này không còn có thể liên kết.')
+  return jsonResponse(apiPayload(context, { employee: {
+    id: employeeProfileIdentifier(profile),
+    name: profile.name,
+    phone: profile.phone,
+    cccd: profile.cccd || profile.citizenId,
+    address: profile.address,
+    addressDetails: profile.addressDetails,
+    startDate: profile.startDate || profile.joinDate,
+    age: profile.age,
+  } }))
+}
+
 const normalizedCommandState = (current) => {
   // Entity snapshots are already persisted in normalized/sanitized form. Reuse
   // the object assembled while reading rows instead of parsing one giant JSON
@@ -10313,6 +10381,7 @@ const normalizeEmployeeProfilePayload = (payload, previous, store, state, unit =
     return normalizeOperationalEmployeeProfile(payload, previous, store, state, normalizedUnit)
   }
   const officeLike = ['office', 'business_support', 'store_manager'].includes(normalizedUnit)
+  const linkedStoreProfile = normalizedUnit === 'store' && Boolean(previous?.linkedEmployeeId || payload.linkedEmployeeId)
   const id = previous
     ? String(previous.id || previous.code || previous.employeeCode || '')
     : String(['business_support', 'store_manager', 'office'].includes(normalizedUnit)
@@ -10322,7 +10391,7 @@ const normalizeEmployeeProfilePayload = (payload, previous, store, state, unit =
   const name = payload.name === undefined && previous ? previous.name : String(payload.name || '').trim().slice(0, 160)
   if (!name) throw new ApiError(400, 'EMPLOYEE_NAME_INVALID', 'Tên nhân viên không được để trống.')
   const phone = payload.phone === undefined && previous ? String(previous.phone || '') : String(payload.phone || '').replace(/\D/gu, '')
-  if (!/^0\d{9}$/u.test(phone)) {
+  if (!linkedStoreProfile && !/^0\d{9}$/u.test(phone)) {
     throw new ApiError(400, 'PHONE_INVALID', 'Số điện thoại phải có đúng 10 số và bắt đầu bằng số 0.')
   }
   const rawEmploymentType = String(payload.employmentType ?? previous?.employmentType ?? (officeLike ? 'Chính thức' : 'Full-Time')).trim()
@@ -10332,11 +10401,11 @@ const normalizeEmployeeProfilePayload = (payload, previous, store, state, unit =
   const allowedTypes = normalizedUnit === 'office'
     ? ['Full-Time', 'Part-Time', 'Thực Tập Sinh']
     : [STORE_EMPLOYMENT_TYPE.FULL_TIME, STORE_EMPLOYMENT_TYPE.PART_TIME, STORE_EMPLOYMENT_TYPE.PROBATION]
-  if (!allowedTypes.includes(employmentType)) {
+  if (!allowedTypes.includes(employmentType) || (linkedStoreProfile && employmentType === STORE_EMPLOYMENT_TYPE.PROBATION)) {
     throw new ApiError(400, 'EMPLOYMENT_TYPE_INVALID', 'Loại nhân viên không hợp lệ.')
   }
-  const storeFullTime = normalizedUnit === 'store' && employmentType === 'Full-Time'
-  const storeHourly = normalizedUnit === 'store' && employmentType !== STORE_EMPLOYMENT_TYPE.FULL_TIME
+  const storeFullTime = normalizedUnit === 'store' && employmentType === 'Full-Time' && !linkedStoreProfile
+  const storeHourly = normalizedUnit === 'store' && !storeFullTime
   const payBasis = storeFullTime
     ? 'tiered-hourly'
     : (storeHourly || employmentType === 'Part-Time' ? 'hourly' : 'monthly')
@@ -10346,7 +10415,9 @@ const normalizeEmployeeProfilePayload = (payload, previous, store, state, unit =
     : (payload.hourlyRate ?? payload.salary ?? previous?.hourlyRate ?? previous?.salary ?? 0)
   const salary = storeFullTime
     ? null
-    : asVnd(salarySource, payBasis === 'monthly' ? 'Lương tháng' : 'Lương giờ')
+    : asVnd(salarySource, payBasis === 'monthly' ? 'Lương tháng' : 'Lương giờ', {
+        positive: linkedStoreProfile && (!previous || payload.hourlyRate !== undefined || payload.salary !== undefined),
+      })
   const previousStoreEmploymentType = normalizeStoreEmploymentType(previous?.employmentType)
   const storeSalaryConfigRequired = storeFullTime
     ? (previousStoreEmploymentType === STORE_EMPLOYMENT_TYPE.FULL_TIME
@@ -10356,12 +10427,12 @@ const normalizeEmployeeProfilePayload = (payload, previous, store, state, unit =
   const cccd = ['office', 'store'].includes(normalizedUnit)
     ? String(payload.cccd ?? payload.citizenId ?? previous?.cccd ?? previous?.citizenId ?? '').replace(/\D/gu, '')
     : String(payload.cccd ?? payload.citizenId ?? previous?.cccd ?? previous?.citizenId ?? '').trim().slice(0, 20)
-  if (['office', 'store'].includes(normalizedUnit) && (!previous || payload.cccd !== undefined || payload.citizenId !== undefined)
+  if (!linkedStoreProfile && ['office', 'store'].includes(normalizedUnit) && (!previous || payload.cccd !== undefined || payload.citizenId !== undefined)
     && !/^\d{12}$/u.test(cccd)) {
     throw new ApiError(400, 'CCCD_INVALID', 'CCCD phải có đúng 12 chữ số.')
   }
   const address = String(payload.address ?? previous?.address ?? '').trim().slice(0, 500)
-  if (['office', 'store'].includes(normalizedUnit) && !previous && !address) {
+  if (!linkedStoreProfile && ['office', 'store'].includes(normalizedUnit) && !previous && !address) {
     throw new ApiError(400, 'EMPLOYEE_ADDRESS_INVALID', 'Địa chỉ nhân viên không được để trống.')
   }
   const addressDetails = normalizeAddressDetails(payload.addressDetails ?? previous?.addressDetails)
@@ -10534,14 +10605,14 @@ const employeeProfileCommand = async (db, actor, body, commandContext, env) => {
         && (unit === 'store_manager'
           ? ['store', 'business_support'].includes(employeeUnit(employee))
           : ['business_support', 'office'].includes(employeeUnit(employee)))
-        && !employee.deletedAt
-        && !['da nghi viec', 'inactive'].includes(normalizeTextKey(employee.status))
+        && availableStoreLinkSource(employee)
       ))
     : null
   if (linkedEmployeeId && !linkedStoreEmployee) {
     throw new ApiError(404, 'LINKED_EMPLOYEE_NOT_FOUND', 'Không tìm thấy hồ sơ đang hoạt động để liên kết thêm vai trò.')
   }
   const creatingStoreEmployee = operation === 'create' && unit === 'store'
+  const linkedStoreProfile = unit === 'store' && Boolean(linkedStoreEmployee || previous?.linkedEmployeeId)
   const supportCreatingStoreEmployee = actor.role === 'business_support' && creatingStoreEmployee && !linkedEmployeeId
   if (creatingStoreEmployee) employeeId = ''
   if (operation === 'update' && Object.keys(profilePayload).some((field) => PROFILE_WORKING_TIME_FIELDS.has(field))) {
@@ -10551,7 +10622,7 @@ const employeeProfileCommand = async (db, actor, body, commandContext, env) => {
       'Không thể chỉnh sửa cấu hình giờ làm trực tiếp trong hồ sơ sau khi tạo.',
     )
   }
-  if (operation === 'update' && actor.role === 'store_manager' && unit === 'store') {
+  if (operation === 'update' && actor.role === 'store_manager' && unit === 'store' && !linkedStoreProfile) {
     const currentType = normalizeStoreEmploymentType(previous?.employmentType)
     const requestedType = profilePayload.employmentType === undefined
       ? currentType
@@ -10640,12 +10711,7 @@ const employeeProfileCommand = async (db, actor, body, commandContext, env) => {
   if (linkedStoreEmployee && employeeUnit(linkedStoreEmployee) === 'store' && !sameIdentifier(linkedStoreEmployee.storeId, storeId)) {
     throw new ApiError(400, 'LINKED_EMPLOYEE_STORE_MISMATCH', 'Nhân viên được chọn không thuộc cửa hàng cần phân quyền quản lý.')
   }
-  if (operation === 'create' && unit === 'store' && linkedEmployeeId && employees.some((employee) => (
-    employeeUnit(employee) === 'store'
-    && sameIdentifier(employee.storeId, storeId)
-    && sameIdentifier(employee.linkedEmployeeId, linkedEmployeeId)
-    && !employee.deletedAt
-  ))) {
+  if (creatingStoreEmployee && linkedEmployeeId && hasLinkedStoreProfile(employees, linkedEmployeeId, storeId)) {
     throw new ApiError(409, 'LINKED_EMPLOYEE_ROLE_EXISTS', 'Nhân viên đã có vai trò Nhân viên tại cửa hàng này.')
   }
 
@@ -10746,7 +10812,23 @@ const employeeProfileCommand = async (db, actor, body, commandContext, env) => {
     return response
   }
 
-  const profileInput = withoutIdentityImagePayload(linkedStoreEmployee ? {
+  const linkedStoreCompensation = {
+    employmentType: profilePayload.employmentType ?? previous?.employmentType ?? STORE_EMPLOYMENT_TYPE.PART_TIME,
+    hourlyRate: profilePayload.hourlyRate ?? profilePayload.salary,
+  }
+  const profileInput = withoutIdentityImagePayload(linkedStoreProfile ? {
+    ...linkedStoreCompensation,
+    ...(linkedStoreEmployee ? {
+      linkedEmployeeId: employeeProfileIdentifier(linkedStoreEmployee),
+      name: linkedStoreEmployee.name,
+      phone: linkedStoreEmployee.phone,
+      cccd: linkedStoreEmployee.cccd || linkedStoreEmployee.citizenId,
+      address: linkedStoreEmployee.address,
+      addressDetails: linkedStoreEmployee.addressDetails,
+      startDate: linkedStoreEmployee.startDate || linkedStoreEmployee.joinDate || localDateTimeParts(commandContext.now).date,
+      age: linkedStoreEmployee.age,
+    } : {}),
+  } : linkedStoreEmployee ? {
     ...profilePayload,
     name: linkedStoreEmployee.name,
     phone: linkedStoreEmployee.phone,
@@ -10754,11 +10836,10 @@ const employeeProfileCommand = async (db, actor, body, commandContext, env) => {
     address: linkedStoreEmployee.address,
     addressDetails: linkedStoreEmployee.addressDetails,
     startDate: profilePayload.startDate || linkedStoreEmployee.startDate || linkedStoreEmployee.joinDate,
-    employmentType: unit === 'store'
-      ? 'Part-Time'
-      : (profilePayload.employmentType || linkedStoreEmployee.employmentType || 'Full-Time'),
+    employmentType: profilePayload.employmentType || linkedStoreEmployee.employmentType || 'Full-Time',
     linkedEmployeeId,
   } : profilePayload)
+  if (unit === 'store' && !linkedStoreProfile) delete profileInput.linkedEmployeeId
   if (creatingStoreEmployee) {
     for (const field of ['employeeId', 'id', 'code', 'employeeCode']) delete profileInput[field]
   }
@@ -10773,7 +10854,7 @@ const employeeProfileCommand = async (db, actor, body, commandContext, env) => {
     if (requested.provided) return Boolean(String(requested.value || '').trim())
     return Boolean(previousIdentityImages[side]?.key)
   })
-  if (!setWorkStatus && !hasEffectiveIdentityImages) {
+  if (!setWorkStatus && !linkedStoreProfile && !hasEffectiveIdentityImages) {
     throw new ApiError(400, 'IDENTITY_IMAGES_REQUIRED', 'Cần tải đủ ảnh mặt trước và mặt sau CCCD của nhân viên.')
   }
   if (supportCreatingStoreEmployee) {
@@ -10856,7 +10937,8 @@ const employeeProfileCommand = async (db, actor, body, commandContext, env) => {
 
   if (operation === 'create') {
     if (linkedStoreEmployee) {
-      const linkedTarget = await uniqueUserByEmployeeIdentifier(db, linkedEmployeeId)
+      const sourceId = employeeProfileIdentifier(linkedStoreEmployee)
+      const linkedTarget = await uniqueUserByEmployeeIdentifier(db, sourceId)
       if (!linkedTarget || !['employee', 'business_support', 'store_manager'].includes(linkedTarget.role)) {
         throw new ApiError(409, 'LINKED_EMPLOYEE_ACCOUNT_REQUIRED', 'Hồ sơ được chọn phải có tài khoản đăng nhập đang hoạt động.')
       }
@@ -10871,10 +10953,10 @@ const employeeProfileCommand = async (db, actor, body, commandContext, env) => {
       saved.username = linkedTarget.username
       saved.authUserId = linkedTarget.id
       saved.authVersion = currentAuthVersion
-      saved.linkedEmployeeId = linkedEmployeeId
+      saved.linkedEmployeeId = sourceId
       stateGuard = {
         sql: 'SELECT 1 FROM users WHERE id = ? AND version = ? AND LOWER(employee_id) = LOWER(?)',
-        bindings: [linkedTarget.id, currentAuthVersion, linkedEmployeeId],
+        bindings: [linkedTarget.id, currentAuthVersion, sourceId],
       }
     } else {
     if (requestedAuthUserId && !['business_support', 'store_manager', 'office'].includes(unit)) {
@@ -11281,7 +11363,9 @@ const employeeProfileCommand = async (db, actor, body, commandContext, env) => {
     ? { identityImages: {}, uploadedKeys: [], retiredKeys: [] }
     : linkedStoreEmployee
       ? { identityImages: linkedIdentityImages, uploadedKeys: [], retiredKeys: [] }
-      : await prepareIdentityImageUpdate(env, profilePayload, previous, saved.id, commandContext.now)
+      : linkedStoreProfile
+        ? { identityImages: previousIdentityImages, uploadedKeys: [], retiredKeys: [] }
+        : await prepareIdentityImageUpdate(env, profilePayload, previous, saved.id, commandContext.now)
   if (!setWorkStatus) {
     if (Object.keys(identityImageUpdate.identityImages).length) saved.identityImages = identityImageUpdate.identityImages
     else delete saved.identityImages
@@ -14753,13 +14837,15 @@ const calculatePayrollSnapshot = async (db, commandState, requestedStoreId, peri
   const rows = participants.map(({ employee, hours, workedDays, supportPay }) => {
     const employeeId = String(employee.id || employee.code || '')
     const storeEmploymentType = normalizeStoreEmploymentType(employee.employmentType)
+    const tieredFullTime = storeEmploymentType === STORE_EMPLOYMENT_TYPE.FULL_TIME
+      && !isLinkedHourlyStoreProfile(employee)
     const physicalStorePolicy = String(payrollUnit.unit || 'store') === 'store'
       ? classifyStorePayrollPolicy(payrollUnit)
       : STORE_PAYROLL_POLICY.UNSUPPORTED
     let configuredSalary = null
     if (!supportPay
       && physicalStorePolicy !== STORE_PAYROLL_POLICY.UNSUPPORTED
-      && storeEmploymentType === STORE_EMPLOYMENT_TYPE.FULL_TIME) {
+      && tieredFullTime) {
       try {
         configuredSalary = effectiveStoreSalaryConfig(state.storeEmployeeSalaryConfigs, {
           employeeId,
@@ -14780,7 +14866,7 @@ const calculatePayrollSnapshot = async (db, commandState, requestedStoreId, peri
     }
     if (!supportPay
       && physicalStorePolicy !== STORE_PAYROLL_POLICY.UNSUPPORTED
-      && storeEmploymentType === STORE_EMPLOYMENT_TYPE.FULL_TIME
+      && tieredFullTime
       && !configuredSalary
       && employee.storeSalaryConfigRequired === true) {
       throw new ApiError(409, 'STORE_SALARY_CONFIG_REQUIRED', 'Nhân viên Full-Time chưa được cài đặt lương cho kỳ này.', {
@@ -14792,7 +14878,7 @@ const calculatePayrollSnapshot = async (db, commandState, requestedStoreId, peri
     const tieredSalaryConfig = configuredSalary || (
       !supportPay
       && physicalStorePolicy !== STORE_PAYROLL_POLICY.UNSUPPORTED
-      && storeEmploymentType === STORE_EMPLOYMENT_TYPE.FULL_TIME
+      && tieredFullTime
         ? {
             ...defaultStoreTieredRates(payrollUnit),
             employeeId,
@@ -21446,8 +21532,9 @@ const storeSalaryConfigCommand = async (db, actor, body, commandContext) => {
     throw new ApiError(404, 'STORE_EMPLOYEE_NOT_FOUND', 'Không tìm thấy nhân viên cửa hàng đang hoạt động.')
   }
   const employeeId = String(employee.id || employee.code || employee.employeeId || requestedEmployeeId).trim()
-  if (normalizeStoreEmploymentType(employee.employmentType) !== STORE_EMPLOYMENT_TYPE.FULL_TIME) {
-    throw new ApiError(409, 'FULL_TIME_EMPLOYEE_REQUIRED', 'Cấu hình lương này chỉ áp dụng cho nhân viên Full-Time.')
+  if (normalizeStoreEmploymentType(employee.employmentType) !== STORE_EMPLOYMENT_TYPE.FULL_TIME
+    || isLinkedHourlyStoreProfile(employee)) {
+    throw new ApiError(409, 'FULL_TIME_EMPLOYEE_REQUIRED', 'Cấu hình lương này chỉ áp dụng cho nhân viên Full-Time hưởng lương theo bậc giờ.')
   }
   const thresholdHours = Number(payload.thresholdHours)
   if (thresholdHours !== STORE_FULL_TIME_THRESHOLD_HOURS) {
@@ -27292,6 +27379,10 @@ const handleApi = async (request, env, context, url) => {
   if (path === '/api/store-task-summary') {
     if (request.method !== 'GET') return methodNotAllowed(['GET'])
     return getStoreTaskHistory(request, env, context, url, true)
+  }
+  if (path === '/api/store-employee-sources') {
+    if (request.method !== 'GET') return methodNotAllowed(['GET'])
+    return getStoreEmployeeSources(request, env, context, url)
   }
   if (path === '/api/store-task-history') {
     if (request.method !== 'GET') return methodNotAllowed(['GET'])

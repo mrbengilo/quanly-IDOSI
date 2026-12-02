@@ -138,6 +138,11 @@ export const isHourlyStoreEmploymentType = (value) => {
   return type === STORE_EMPLOYMENT_TYPE.PART_TIME || type === STORE_EMPLOYMENT_TYPE.PROBATION
 }
 
+export const isLinkedHourlyStoreProfile = (employee = {}) => Boolean(
+  employee.linkedEmployeeId && employee.payBasis === 'hourly'
+  && String(employee.unit || employee.unitType || '').toLowerCase() === 'store',
+)
+
 export const storeIsOperational = (store = {}) => {
   if (!store || typeof store !== 'object') return false
   if (store.deletedAt || store.archivedAt) return false

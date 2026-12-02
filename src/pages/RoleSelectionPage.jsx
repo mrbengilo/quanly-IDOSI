@@ -69,10 +69,12 @@ export default function RoleSelectionPage() {
         style={{ '--role-option-count': Math.max(options.length, 1) }}
       >
         {options.map((option) => {
-          const presentation = rolePresentation[option.role] || rolePresentation.employee
+          const presentation = option.role === 'employee' && option.storeId === 'OFFICE'
+            ? { label: 'Nhân viên văn phòng', description: 'Chấm công và công việc Khối văn phòng', icon: BriefcaseBusiness }
+            : rolePresentation[option.role] || rolePresentation.employee
           const Icon = presentation.icon
           const optionKey = roleOptionKey(option)
-          const isCurrent = optionKey === currentRoleKey
+          const isCurrent = !session.needsRoleSelection && optionKey === currentRoleKey
           const isPending = optionKey === pendingRoleKey
           return <Button
             key={optionKey}
@@ -89,7 +91,7 @@ export default function RoleSelectionPage() {
             </span>
             <span className="role-selection-option__copy">
               <strong>{option.label || presentation.label}</strong>
-              <small>{option.profileName || presentation.description}</small>
+              <small>{option.storeName || presentation.description}</small>
               {(isPending || isCurrent) && <em>{isPending ? 'Đang mở...' : 'Vai trò hiện tại'}</em>}
             </span>
           </Button>

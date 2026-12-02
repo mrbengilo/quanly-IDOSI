@@ -194,6 +194,11 @@ export const apiGetSystemScreenState = (screen, options = {}) => stateReadReques
   `/api/system-screens/${encodeURIComponent(String(screen || ''))}`,
   options,
 )
+export const apiGetStoreEmployeeSources = (storeId, unit, { employeeId, ...options } = {}) => {
+  const query = new URLSearchParams({ storeId, unit })
+  if (employeeId) query.set('employeeId', employeeId)
+  return stateReadRequest(`/api/store-employee-sources?${query}`, options)
+}
 export const apiGetStateMetadata = (scope = 'global', { restore = false, storeId = '', customers = false, signal } = {}) => request(
   `/api/state-metadata?scope=${encodeURIComponent(scope)}${restore ? '&restore=1' : ''}${storeId ? `&storeId=${encodeURIComponent(storeId)}` : ''}${customers ? '&customers=1' : ''}`,
   { signal },

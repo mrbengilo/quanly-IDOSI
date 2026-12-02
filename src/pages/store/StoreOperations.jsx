@@ -47,7 +47,7 @@ import { AddressAutocomplete } from '../../components/StructuredAddressAutocompl
 import { IdentityDocumentViewer } from '../../components/IdentityDocumentViewer'
 import { optimizeIdentityImage } from '../../domain/identityImage'
 import { cashSeries, shifts } from '../../data'
-import { apiGetIdentityImage } from '../../services/idosiApi'
+import { apiGetIdentityImage, apiGetStoreEmployeeSources } from '../../services/idosiApi'
 import { canonicalEmployeeStatus, EMPLOYEE_STATUS, employeeStatusChangePermission, employeeStatusLabel, employeeStatusOptions, employeeStatusTone, isDepartedEmployeeStatus } from '../../domain/employeeStatus'
 import { useApp } from '../../state/AppContext'
 import { nextSupportTransferBoundaryDelay } from '../../domain/supportScheduling'
@@ -68,6 +68,7 @@ import {
 import {
   defaultStoreFullTimeSalaryPolicy,
   effectiveStoreSalaryConfig,
+  isLinkedHourlyStoreProfile,
   STORE_SALARY_CONFIG_IDENTIFIER_COLLISION,
 } from '../../domain/storeTieredPayroll'
 import {
@@ -95,6 +96,7 @@ const employeeFor = (employees, reference) => identifierMatch(employees, referen
 const storeFor = (stores, reference) => identifierMatch(stores, reference, (store) => [store.id])
 const EMPLOYEE_STATUSES = [EMPLOYEE_STATUS.ACTIVE, EMPLOYEE_STATUS.PAUSED, EMPLOYEE_STATUS.DEPARTED]
 const EMPLOYMENT_TYPES = ['Full-Time', 'Part-Time', 'Thử Việc']
+const LINKED_EMPLOYMENT_TYPES = ['Part-Time', 'Full-Time']
 const emptyEmployeeForm = {
   id: '',
   name: '',
@@ -267,7 +269,7 @@ const employeeToForm = (employee = {}, storeId = '') => {
       front: employee.identityImages?.front || employee.cccdFrontImage || '',
       back: employee.identityImages?.back || employee.cccdBackImage || '',
     },
-    salary: isHourlyEmployee(employmentType) ? formatMoneyInput(getHourlyRate(employee)) : '',
+    salary: employee.linkedEmployeeId || isHourlyEmployee(employmentType) ? formatMoneyInput(getHourlyRate(employee)) : '',
     baseSalary: '',
     standardWorkDays: '',
     requiredMonthlyHours: '',
@@ -278,7 +280,31 @@ const employeeToForm = (employee = {}, storeId = '') => {
     password: '',
     status: canonicalEmployeeStatus(employee.status),
     storeId: employee.storeId || storeId,
+    linkedEmployeeId: employee.linkedEmployeeId || '',
   }
+}
+
+function LinkedStoreEmployeeFields({ profile, form, onTypeChange, onSalaryChange }) {
+  return <div className="form-grid">
+    <Field label="Loại nhân viên" required><Select value={form.employmentType} onChange={onTypeChange}>
+      {LINKED_EMPLOYMENT_TYPES.map((type) => <option key={type} value={type}>{type}</option>)}
+    </Select></Field>
+    <Field label="Mức lương theo giờ (đ/giờ)" required hint="Áp dụng cho giờ chấm công tại cửa hàng">
+      <MoneyInput value={form.salary} onChange={onSalaryChange} placeholder="Nhập số tiền" />
+    </Field>
+    <section className="span-2" aria-label="Thông tin hồ sơ gốc">
+      <dl className="linked-employee-profile">
+        {[
+          ['Tên nhân viên', profile.name],
+          ['Số điện thoại', profile.phone],
+          ['Số CCCD', profile.cccd || profile.citizenId],
+          ['Tuổi', profile.age],
+          ['Ngày bắt đầu làm', profile.startDate || profile.joinDate],
+        ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value || '—'}</dd></div>)}
+        <div className="linked-employee-profile__address"><dt>Địa chỉ</dt><dd>{employeeAddressLabel(profile)}</dd></div>
+      </dl>
+    </section>
+  </div>
 }
 
 const fullTimeSalaryPolicyFor = ({ configs, employee, store, period }) => {
@@ -357,7 +383,7 @@ export function StoreEmployees() {
     : activeStoreId || session?.storeId || stores[0]?.id || ''
   const scopedStore = storeFor(stores, requestedStoreId)
   const scopedStoreId = String(scopedStore?.id || '')
-  const linkableProfiles = employees.filter((employee) => {
+  const localLinkableProfiles = employees.filter((employee) => {
     const alreadyLinkedHere = employees.some((profile) => (
       String(profile.unit || profile.unitType || '').toLowerCase() === 'store'
       && storeFor(stores, profile.storeId) === scopedStore
@@ -366,6 +392,7 @@ export function StoreEmployees() {
     ))
     return ['business_support', 'office'].includes(String(employee.unit || employee.unitType || '').toLowerCase())
       && !employee.deletedAt
+      && canonicalEmployeeStatus(employee.status) === EMPLOYEE_STATUS.ACTIVE
       && !alreadyLinkedHere
   })
   const createEmployeeForm = () => ({
@@ -390,6 +417,9 @@ export function StoreEmployees() {
   const deletingRef = useRef(false)
   const [saving, setSaving] = useState(false)
   const savingRef = useRef(false)
+  const [sourceDirectory, setSourceDirectory] = useState(null)
+  const [sourceDetails, setSourceDetails] = useState(null)
+  const [sourceRetry, setSourceRetry] = useState(0)
   const canManageStore = ['admin', 'business_support', 'manager', 'store_manager'].includes(session?.role)
   const canCreateStoreEmployee = ['admin', 'business_support', 'manager', 'store_manager'].includes(session?.role)
   const isBusinessSupport = ['business_support', 'manager'].includes(session?.role)
@@ -397,6 +427,45 @@ export function StoreEmployees() {
   const linkingExistingProfile = !editing && ['business_support', 'office'].includes(form.employeeSource)
   const editingSharedLogin = Boolean(editing?.linkedEmployeeId)
   const sharedLoginOwner = editingSharedLogin ? employeeFor(employees, editing.linkedEmployeeId) : null
+  const remoteSources = Boolean(app.apiStatus && app.apiStatus !== 'local')
+  const sourceUnit = open && linkingExistingProfile && remoteSources ? form.employeeSource : ''
+  const directoryKey = sourceUnit && scopedStoreId ? JSON.stringify([scopedStoreId, sourceUnit, sourceRetry]) : ''
+  const selectedSourceId = form.linkedEmployeeId
+  const detailKey = directoryKey && selectedSourceId ? JSON.stringify([directoryKey, selectedSourceId]) : ''
+  const directory = directoryKey && sourceDirectory?.key === directoryKey ? sourceDirectory : null
+  const details = detailKey && sourceDetails?.key === detailKey ? sourceDetails : null
+  const linkableProfiles = remoteSources ? directory?.employees || [] : localLinkableProfiles.filter((employee) => (
+    String(employee.unit || employee.unitType || '').toLowerCase() === form.employeeSource
+  ))
+  const selectedProfile = remoteSources ? details?.employee : employeeFor(linkableProfiles, selectedSourceId)
+  const sourceError = directory?.error || details?.error
+  const sourceLoading = Boolean((directoryKey && !directory) || (detailKey && !details))
+
+  useEffect(() => {
+    if (!directoryKey) return
+    const controller = new AbortController()
+    apiGetStoreEmployeeSources(scopedStoreId, sourceUnit, { signal: controller.signal })
+      .then(({ employees }) => {
+        if (!controller.signal.aborted) setSourceDirectory({ key: directoryKey, employees })
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted) setSourceDirectory({ key: directoryKey, error: error.message })
+      })
+    return () => controller.abort()
+  }, [directoryKey, scopedStoreId, sourceUnit])
+
+  useEffect(() => {
+    if (!detailKey) return
+    const controller = new AbortController()
+    apiGetStoreEmployeeSources(scopedStoreId, sourceUnit, { employeeId: selectedSourceId, signal: controller.signal })
+      .then(({ employee }) => {
+        if (!controller.signal.aborted) setSourceDetails({ key: detailKey, employee })
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted) setSourceDetails({ key: detailKey, error: error.message })
+      })
+    return () => controller.abort()
+  }, [detailKey, scopedStoreId, selectedSourceId, sourceUnit])
   const editingRequiresPassword = Boolean(editing) && !editingSharedLogin && !(
     editing.authUserId || editing.authVersion || editing.passwordHash || editing.legacyPassword
   )
@@ -512,21 +581,18 @@ export function StoreEmployees() {
 
   const updateEmployeeSource = (event) => {
     const employeeSource = event.target.value
-    setForm((current) => ({ ...createEmployeeForm(), employeeSource, linkedEmployeeId: '', employmentType: current.employmentType }))
+    setSourceRetry((current) => current + 1)
+    setForm({ ...createEmployeeForm(), employeeSource, employmentType: employeeSource === 'new' ? 'Full-Time' : 'Part-Time' })
     setErrors([])
   }
 
   const updateLinkedProfile = (event) => {
     const linkedEmployeeId = event.target.value
-    const source = employeeFor(linkableProfiles, linkedEmployeeId)
     setForm((current) => ({
       ...current,
       linkedEmployeeId,
-      name: source?.name || '',
-      startDate: source?.startDate || source?.joinDate || current.startDate || today(),
-      age: source?.age ? String(source.age) : current.age,
       employmentType: 'Part-Time',
-      position: 'Nhân viên bán hàng',
+      salary: '',
     }))
     setErrors([])
   }
@@ -595,6 +661,10 @@ export function StoreEmployees() {
     event?.preventDefault()
     if (editing ? !canManageStore : !canCreateStoreEmployee) return
     if (savingRef.current) return
+    if (linkingExistingProfile && (!selectedProfile || sourceLoading || sourceError)) {
+      setErrors(['Vui lòng chọn nhân viên để liên kết.'])
+      return
+    }
     if (editingDeparted) {
       setErrors(['Nhân viên đã nghỉ làm. Chỉ Admin được khôi phục hoặc chỉnh sửa hồ sơ này.'])
       return
@@ -628,12 +698,8 @@ export function StoreEmployees() {
       }
       payload = buildStoreEmployeePayload({ ...form, status: formStatus }, {
         storeId: scopedStoreId,
-        store: scopedStore,
       })
-      if (editingSharedLogin) {
-        delete payload.username
-        delete payload.password
-      }
+      if (editingSharedLogin) delete payload.linkedEmployeeId
     }
 
     savingRef.current = true
@@ -650,7 +716,10 @@ export function StoreEmployees() {
       } else {
         if (typeof addEmployee !== 'function') return notify?.('Chức năng thêm nhân viên đang được kết nối.', 'info')
         const result = await addEmployee(payload)
-        if (!result?.ok) return notify?.(result?.message || 'Không thể thêm nhân viên.', 'info')
+        if (!result?.ok) {
+          setErrors([result?.message || 'Không thể thêm nhân viên.'])
+          return
+        }
       }
       closeDrawer()
     } finally {
@@ -680,7 +749,7 @@ export function StoreEmployees() {
             {filtered.map((employee) => {
               const normalizedStatus = canonicalEmployeeStatus(employee.status)
               const type = employeeType(employee)
-              const hourlyEmployee = isHourlyEmployee(type)
+              const hourlyEmployee = isHourlyEmployee(type) || isLinkedHourlyStoreProfile(employee)
               const fullTimeSalary = hourlyEmployee ? null : fullTimeSalaryPolicyFor({
                 configs: salaryConfigs,
                 employee,
@@ -729,18 +798,31 @@ export function StoreEmployees() {
         <InfoNote tone="orange">Xóa hồ sơ <strong>{pendingDelete?.name}</strong> ({pendingDelete?.id || pendingDelete?.code}) tại <strong>{storeFor(stores, pendingDelete?.storeId)?.name || pendingDelete?.storeId}</strong>? {pendingDelete?.linkedEmployeeId ? 'Chỉ gỡ vai trò nhân viên cửa hàng này; tài khoản nguồn và các vai trò hợp lệ khác được giữ lại.' : 'Tài khoản của hồ sơ sẽ ngừng đăng nhập.'} Lịch sử chấm công, đơn hàng và lương được giữ lại.</InfoNote>
         {deleteError && <div role="alert"><InfoNote tone="orange">{deleteError}</InfoNote></div>}
       </Modal>}
-      {canCreateStoreEmployee && <Modal wide open={open} onClose={closeDrawer} title={editing ? 'Cập nhật nhân viên' : 'Thêm nhân viên'} footer={<><Button type="button" variant="outline" onClick={closeDrawer} disabled={Boolean(imageBusy) || saving}>Hủy bỏ</Button><Button type="button" variant={departing ? 'danger' : 'primary'} icon={Save} onClick={save} loading={saving} disabled={Boolean(imageBusy) || saving || editingDeparted}>{departing ? 'Xác nhận nghỉ làm' : editing ? 'Lưu thay đổi' : 'Lưu nhân viên'}</Button></>}>
+      {canCreateStoreEmployee && <Modal wide open={open} onClose={closeDrawer} title={editing ? 'Cập nhật nhân viên' : 'Thêm nhân viên'} footer={<><Button type="button" variant="outline" onClick={closeDrawer} disabled={Boolean(imageBusy) || saving}>Hủy bỏ</Button><Button type="button" variant={departing ? 'danger' : 'primary'} icon={Save} onClick={save} loading={saving} disabled={Boolean(imageBusy) || saving || editingDeparted || (linkingExistingProfile && (!selectedProfile || sourceLoading || Boolean(sourceError)))}>{departing ? 'Xác nhận nghỉ làm' : editing ? 'Lưu thay đổi' : 'Lưu nhân viên'}</Button></>}>
         <form className="form-stack" onSubmit={save}>
           {errors.length > 0 && <InfoNote tone="orange"><strong>Thông tin chưa hợp lệ</strong><ul>{errors.map((error) => <li key={error}>{error}</li>)}</ul></InfoNote>}
           <h3>Thông tin nhân viên</h3>
           {!editing && <div className="form-grid">
             <Field label="Cách tạo nhân viên" required><Select value={form.employeeSource || 'new'} onChange={updateEmployeeSource}><option value="new">Tạo tài khoản nhân viên mới</option><option value="office">Chọn nhân viên Khối văn phòng</option><option value="business_support">Chọn Nhân viên hỗ trợ KD</option></Select></Field>
-            {linkingExistingProfile && <Field label={form.employeeSource === 'office' ? 'Nhân viên Khối văn phòng' : 'Nhân viên hỗ trợ KD'} required hint="Tài khoản giữ nguyên vai trò hiện tại và có thêm vai trò Nhân viên cửa hàng."><Select value={form.linkedEmployeeId || ''} onChange={updateLinkedProfile}><option value="">Chọn nhân viên</option>{linkableProfiles.filter((employee) => String(employee.unit || employee.unitType || '').toLowerCase() === form.employeeSource).map((employee) => <option key={employee.id || employee.code} value={employee.id || employee.code}>{employee.name} — {employee.id || employee.code}</option>)}</Select></Field>}
+            {linkingExistingProfile && <Field label={form.employeeSource === 'office' ? 'Nhân viên Khối văn phòng' : 'Nhân viên hỗ trợ KD'} required>
+              <Select value={selectedSourceId} onChange={updateLinkedProfile} disabled={Boolean(directoryKey && !directory) || !linkableProfiles.length || saving}>
+                <option value="">Chọn nhân viên</option>
+                {linkableProfiles.map((employee) => <option key={employee.id || employee.code} value={employee.id || employee.code}>{employee.name} — {employee.id || employee.code}</option>)}
+              </Select>
+            </Field>}
           </div>}
-          {linkingExistingProfile && form.linkedEmployeeId && <InfoNote>Đang phân thêm vai trò Nhân viên cửa hàng cho <strong>{form.name}</strong>. Hệ thống dùng chung tài khoản, hồ sơ và CCCD hiện có.</InfoNote>}
-          {linkingExistingProfile ? <div className="form-grid">
-            <Field label="Mức lương theo giờ (đ/giờ)" required hint="Mức lương dùng khi tài khoản làm việc với vai trò Nhân viên cửa hàng"><MoneyInput value={form.salary} onChange={updateField('salary')} placeholder="Nhập số tiền" /></Field>
-          </div> : <div className="form-grid">
+          {linkingExistingProfile && sourceLoading && <div role="status"><InfoNote>Đang tải thông tin nhân viên…</InfoNote></div>}
+          {linkingExistingProfile && sourceError && <InfoNote tone="orange">{sourceError} <Button type="button" variant="outline" onClick={() => setSourceRetry((current) => current + 1)}>Thử lại</Button></InfoNote>}
+          {linkingExistingProfile && !sourceLoading && !sourceError && !linkableProfiles.length && <InfoNote>Không có nhân viên đủ điều kiện để thêm vào cửa hàng này.</InfoNote>}
+          {linkingExistingProfile && selectedProfile && <InfoNote>Tài khoản hiện tại sẽ có thêm vai trò Nhân viên cửa hàng.</InfoNote>}
+          {linkingExistingProfile || editingSharedLogin ? (
+            (selectedProfile || editingSharedLogin) && <LinkedStoreEmployeeFields
+              profile={editingSharedLogin ? sharedLoginOwner || editing : selectedProfile}
+              form={form}
+              onTypeChange={updateField('employmentType')}
+              onSalaryChange={updateField('salary')}
+            />
+          ) : <div className="form-grid">
             <Field label="Mã nhân viên" required hint="Hệ thống phát sinh tự động theo mã viết tắt của cửa hàng"><Input value={form.id} readOnly aria-readonly="true" /></Field>
             <><Field label="Tên nhân viên" required><Input value={form.name} onChange={updateField('name')} placeholder="Nhập họ và tên" /></Field>
             <Field label="Số CCCD" required hint="Chỉ gồm đúng 12 chữ số"><Input inputMode="numeric" maxLength={12} value={form.cccd} onChange={updateField('cccd')} placeholder="012345678901" /></Field>
@@ -774,7 +856,7 @@ export function StoreEmployees() {
               {departingHasOpenAttendance && <> <strong>Nhân viên đang có ca chưa kết thúc</strong>; ca này được giữ nguyên để quản lý xử lý.</>}
             </InfoNote></div>}
           </>}
-          {!linkingExistingProfile && <>
+          {!linkingExistingProfile && !editingSharedLogin && <>
           <h3>Địa chỉ</h3>
           <AddressAutocomplete
             value={{ province: form.province, ward: form.ward, street: form.street }}
@@ -796,7 +878,7 @@ export function StoreEmployees() {
           </div>
           {imageBusy && <InfoNote>Đang tối ưu ảnh {imageBusy === 'front' ? 'mặt trước' : 'mặt sau'} CCCD…</InfoNote>}
           <h3>Tài khoản đăng nhập</h3>
-          {editingSharedLogin ? <InfoNote>Tài khoản dùng chung với hồ sơ <strong>{sharedLoginOwner?.name || editing.linkedEmployeeId}</strong>. Đổi tên đăng nhập hoặc mật khẩu tại hồ sơ gốc <strong>{editing.linkedEmployeeId}</strong>.</InfoNote> : <div className="form-grid">
+          <div className="form-grid">
              <Field label="Tên đăng nhập" required><Input autoComplete="username" value={form.username} onChange={updateField('username')} placeholder="Ví dụ: nguyenvana" /></Field>
              <Field label="Mật khẩu" required={!editing || editingRequiresPassword} hint={editing && !editingRequiresPassword ? 'Để trống nếu không muốn đổi mật khẩu' : 'Người tạo tự nhập mật khẩu để cấp tài khoản đăng nhập'}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -807,9 +889,9 @@ export function StoreEmployees() {
               </div>
             </Field>
           </div>
-          }
           <InfoNote>Ảnh CCCD được lưu trong vùng riêng tư. Hệ thống không lưu hoặc hiển thị lại mật khẩu sau khi đóng thông báo cấp tài khoản.</InfoNote>
           </>}
+          {editingSharedLogin && <InfoNote>Đổi tên đăng nhập hoặc mật khẩu của tài khoản dùng chung tại hồ sơ gốc <strong>{editing.linkedEmployeeId}</strong>.</InfoNote>}
         </form>
       </Modal>}
       <Modal wide open={Boolean(viewingImage)} onClose={() => setViewingImage(null)} title={viewingImage?.label || 'Ảnh CCCD'} footer={<Button variant="outline" onClick={() => setViewingImage(null)}>Đóng</Button>}>

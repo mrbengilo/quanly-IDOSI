@@ -548,7 +548,6 @@ export const canCreateEmployeeUnit = (role, unit) => {
   return normalizedRole === 'store_manager' && unit === 'store'
 }
 export const canManagePolicies = (role) => ['admin', 'business_support'].includes(normalizeAuthRole(role))
-const isActiveAccount = (status) => !['tạm ngưng', 'tạm nghỉ', 'đã nghỉ việc', 'inactive', 'disabled'].includes(normalizeText(status))
 const isSystemRole = (role) => ['admin', 'business_support', 'manager'].includes(normalizeText(role))
 const isStoreWorkspaceRole = (role) => ['admin', 'business_support', 'manager', 'store_manager'].includes(normalizeText(role))
 const shouldHydrateInitialProjection = (user) => {
@@ -1219,34 +1218,6 @@ const toSession = (account, source) => {
     hourlyRate: account.hourlyRate,
     position: account.position,
   }
-}
-
-const localRoleOptionsForSession = (current, session) => {
-  if (!session) return []
-  if (session.role === 'admin') return [{ role: 'admin', label: 'Admin', employeeId: session.employeeId || null, storeId: null }]
-  const employees = Array.isArray(current.employees) ? current.employees : []
-  const rootEmployeeId = String(session.employeeId || session.code || '')
-  const options = []
-  const add = (option) => {
-    const key = `${option.role}:${option.storeId || ''}:${option.employeeId || ''}`
-    if (!options.some((item) => `${item.role}:${item.storeId || ''}:${item.employeeId || ''}` === key)) options.push(option)
-  }
-  const root = employees.find((profile) => String(profile.id || profile.code || '') === rootEmployeeId)
-  if (normalizeAuthRole(session.role) === 'business_support') {
-    add({ role: 'business_support', label: 'Hỗ trợ KD', employeeId: rootEmployeeId, storeId: 'BUSINESS_SUPPORT' })
-  } else if (normalizeAuthRole(session.role) === 'store_manager') {
-    add({ role: 'store_manager', label: 'Quản lý CH', employeeId: rootEmployeeId, storeId: root?.storeId || session.storeId || null })
-  } else {
-    const rootUnit = String(root?.unit || root?.unitType || '').toLowerCase()
-    add({ role: 'employee', label: rootUnit === 'office' ? 'Nhân viên văn phòng' : 'Nhân viên', employeeId: rootEmployeeId, storeId: root?.storeId || session.storeId || null })
-  }
-  employees.filter((profile) => !profile.deletedAt && String(profile.linkedEmployeeId || '') === rootEmployeeId).forEach((profile) => {
-    const unit = String(profile.unit || profile.unitType || '').toLowerCase()
-    if (unit === 'store_manager') add({ role: 'store_manager', label: 'Quản lý CH', employeeId: profile.id || profile.code, storeId: profile.storeId || null })
-    if (unit === 'store') add({ role: 'employee', label: 'Nhân viên cửa hàng', employeeId: profile.id || profile.code, storeId: profile.storeId || null })
-  })
-  const order = { store_manager: 0, employee: 1, business_support: 2 }
-  return options.sort((left, right) => (order[left.role] ?? 9) - (order[right.role] ?? 9))
 }
 
 const localDateTime = (date) => {
@@ -2613,31 +2584,10 @@ export function AppProvider({ children }) {
       setApiStatus('local')
     }
 
-    const submittedUsername = String(username || '').trim()
-    const sources = [
-      ...state.adminAccounts.map((account) => ({ account, source: 'admin' })),
-      ...state.managerAccounts.map((account) => ({ account, source: 'manager' })),
-      ...state.employees.map((account) => ({ account, source: 'employee' })),
-    ]
-    const matched = sources.find(({ account }) => String(account.username || '').trim() === submittedUsername)
-    if (!matched) return { ok: false, message: 'Tên đăng nhập hoặc mật khẩu chưa đúng.' }
-    const passwordMatches = matched.account.passwordHash
-      ? await verifyPassword(password, matched.account.passwordHash)
-      : Boolean(matched.account.legacyPassword) && matched.account.legacyPassword === password
-    if (!passwordMatches) return { ok: false, message: 'Tên đăng nhập hoặc mật khẩu chưa đúng.' }
-    if (!isActiveAccount(matched.account.status)) return { ok: false, message: 'Tài khoản hiện không ở trạng thái hoạt động.' }
-
-    const baseSession = toSession(matched.account, matched.source)
-    const availableRoles = localRoleOptionsForSession(state, baseSession)
-    const initialRole = availableRoles.find((option) => option.role === normalizeAuthRole(baseSession.role)) || availableRoles[0]
-    const session = {
-      ...baseSession,
-      role: initialRole?.role || baseSession.role,
-      storeId: initialRole?.storeId ?? baseSession.storeId,
-      employeeId: initialRole?.employeeId ?? baseSession.employeeId,
-      availableRoles,
-      needsRoleSelection: availableRoles.length > 1,
-    }
+    const { authenticateLocalAccount, localSessionWithRoles } = await import('./localEmployeeAccounts')
+    const matched = await authenticateLocalAccount(state, username, password)
+    if (!matched.ok) return matched
+    const session = localSessionWithRoles(state, toSession(matched.account, matched.source))
     const migratedPasswordHash = matched.account.passwordHash || await hashPassword(password)
     const loginTimestamp = new Date().toISOString()
     const workDate = today()
@@ -2697,20 +2647,10 @@ export function AppProvider({ children }) {
         return { ok: false, message: error.message }
       }
     }
-    const session = {
-      ...state.session,
-      ...selected,
-      availableRoles: options,
-      needsRoleSelection: false,
-    }
-    setState((current) => ({
-      ...current,
-      session,
-      activeStoreId: ['store_manager', 'employee'].includes(session.role) && session.storeId
-        ? session.storeId
-        : current.activeStoreId,
-    }))
-    return { ok: true, account: session }
+    const { localStateForSelectedRole } = await import('./localEmployeeAccounts')
+    const selectedState = localStateForSelectedRole(state, selected)
+    setState((current) => ({ ...current, ...selectedState }))
+    return { ok: true, account: selectedState.session }
   }
 
   const quickLogin = () => null
@@ -2995,9 +2935,18 @@ export function AppProvider({ children }) {
     const linkedSource = linkedRolePromotion
       ? state.employees.find((record) => accountKey(record) === String(employeePayload.linkedEmployeeId || ''))
       : null
+    let linkedStoreIdentity = null
+    if (linkedRolePromotion) {
+      const { isActiveLocalAccount, localLinkedStoreIdentity } = await import('./localEmployeeAccounts')
+      if (!linkedSource || linkedSource.deletedAt || !isActiveLocalAccount(linkedSource.status)) {
+        return { ok: false, message: 'Hồ sơ được chọn đã ngừng hoạt động hoặc không còn tồn tại.' }
+      }
+      if (requestedUnit === 'store') linkedStoreIdentity = localLinkedStoreIdentity(linkedSource, employeePayload.hourlyRate)
+    }
     const employee = normalizeEmployee({
-      ...(linkedSource || {}),
+      ...(linkedStoreIdentity ? {} : linkedSource || {}),
       ...employeePayload,
+      ...linkedStoreIdentity,
       password: undefined,
       ...(passwordHash ? { passwordHash } : {}),
       ...(linkedSource?.authUserId ? { authUserId: linkedSource.authUserId } : {}),
