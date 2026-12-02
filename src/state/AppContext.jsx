@@ -1221,34 +1221,6 @@ const toSession = (account, source) => {
   }
 }
 
-const localRoleOptionsForSession = (current, session) => {
-  if (!session) return []
-  if (session.role === 'admin') return [{ role: 'admin', label: 'Admin', employeeId: session.employeeId || null, storeId: null }]
-  const employees = Array.isArray(current.employees) ? current.employees : []
-  const rootEmployeeId = String(session.employeeId || session.code || '')
-  const options = []
-  const add = (option) => {
-    const key = `${option.role}:${option.storeId || ''}:${option.employeeId || ''}`
-    if (!options.some((item) => `${item.role}:${item.storeId || ''}:${item.employeeId || ''}` === key)) options.push(option)
-  }
-  const root = employees.find((profile) => String(profile.id || profile.code || '') === rootEmployeeId)
-  if (normalizeAuthRole(session.role) === 'business_support') {
-    add({ role: 'business_support', label: 'Hỗ trợ KD', employeeId: rootEmployeeId, storeId: 'BUSINESS_SUPPORT' })
-  } else if (normalizeAuthRole(session.role) === 'store_manager') {
-    add({ role: 'store_manager', label: 'Quản lý CH', employeeId: rootEmployeeId, storeId: root?.storeId || session.storeId || null })
-  } else {
-    const rootUnit = String(root?.unit || root?.unitType || '').toLowerCase()
-    add({ role: 'employee', label: rootUnit === 'office' ? 'Nhân viên văn phòng' : 'Nhân viên', employeeId: rootEmployeeId, storeId: root?.storeId || session.storeId || null })
-  }
-  employees.filter((profile) => !profile.deletedAt && String(profile.linkedEmployeeId || '') === rootEmployeeId).forEach((profile) => {
-    const unit = String(profile.unit || profile.unitType || '').toLowerCase()
-    if (unit === 'store_manager') add({ role: 'store_manager', label: 'Quản lý CH', employeeId: profile.id || profile.code, storeId: profile.storeId || null })
-    if (unit === 'store') add({ role: 'employee', label: 'Nhân viên cửa hàng', employeeId: profile.id || profile.code, storeId: profile.storeId || null })
-  })
-  const order = { store_manager: 0, employee: 1, business_support: 2 }
-  return options.sort((left, right) => (order[left.role] ?? 9) - (order[right.role] ?? 9))
-}
-
 const localDateTime = (date) => {
   const pad = (value) => String(value).padStart(2, '0')
   const offset = -date.getTimezoneOffset()
@@ -2617,7 +2589,7 @@ export function AppProvider({ children }) {
     const sources = [
       ...state.adminAccounts.map((account) => ({ account, source: 'admin' })),
       ...state.managerAccounts.map((account) => ({ account, source: 'manager' })),
-      ...state.employees.map((account) => ({ account, source: 'employee' })),
+      ...state.employees.filter((account) => !account.linkedEmployeeId).map((account) => ({ account, source: 'employee' })),
     ]
     const matched = sources.find(({ account }) => String(account.username || '').trim() === submittedUsername)
     if (!matched) return { ok: false, message: 'Tên đăng nhập hoặc mật khẩu chưa đúng.' }
@@ -2628,6 +2600,7 @@ export function AppProvider({ children }) {
     if (!isActiveAccount(matched.account.status)) return { ok: false, message: 'Tài khoản hiện không ở trạng thái hoạt động.' }
 
     const baseSession = toSession(matched.account, matched.source)
+    const { localRoleOptionsForSession } = await import('./localSessionRoles')
     const availableRoles = localRoleOptionsForSession(state, baseSession)
     const initialRole = availableRoles.find((option) => option.role === normalizeAuthRole(baseSession.role)) || availableRoles[0]
     const session = {
@@ -2697,15 +2670,26 @@ export function AppProvider({ children }) {
         return { ok: false, message: error.message }
       }
     }
+    const selectedProfile = state.employees.find((employee) => sameIdentifier(accountKey(employee), selected.employeeId))
+    const selectedUnit = selectedProfile?.unit || selected.role
     const session = {
       ...state.session,
       ...selected,
+      unit: selectedUnit,
+      unitType: selectedUnit,
+      accountType: selected.role,
       availableRoles: options,
       needsRoleSelection: false,
     }
+    const openAttendance = state.attendance.find((record) => (
+      sameIdentifier(record.employeeId, selected.employeeId) && !record.deletedAt && !record.checkOutAt && !record.checkOut
+    ))
     setState((current) => ({
       ...current,
       session,
+      activeAttendanceId: openAttendance?.id || null,
+      checkedInAt: openAttendance?.checkIn || openAttendance?.checkInAt || null,
+      finishedShift: false,
       activeStoreId: ['store_manager', 'employee'].includes(session.role) && session.storeId
         ? session.storeId
         : current.activeStoreId,
@@ -2995,9 +2979,26 @@ export function AppProvider({ children }) {
     const linkedSource = linkedRolePromotion
       ? state.employees.find((record) => accountKey(record) === String(employeePayload.linkedEmployeeId || ''))
       : null
+    if (linkedRolePromotion && (!linkedSource || linkedSource.deletedAt || !isActiveAccount(linkedSource.status))) {
+      return { ok: false, message: 'Hồ sơ được chọn đã ngừng hoạt động hoặc không còn tồn tại.' }
+    }
+    const linkedStoreIdentity = linkedSource && requestedUnit === 'store' ? {
+      name: linkedSource.name,
+      phone: linkedSource.phone,
+      cccd: linkedSource.cccd,
+      addressDetails: linkedSource.addressDetails,
+      address: linkedSource.address,
+      age: linkedSource.age,
+      startDate: linkedSource.startDate || linkedSource.joinDate || today(),
+      identityImages: linkedSource.identityImages,
+      username: linkedSource.username,
+      payBasis: 'hourly',
+      salary: employeePayload.hourlyRate,
+    } : null
     const employee = normalizeEmployee({
-      ...(linkedSource || {}),
+      ...(linkedStoreIdentity ? {} : linkedSource || {}),
       ...employeePayload,
+      ...linkedStoreIdentity,
       password: undefined,
       ...(passwordHash ? { passwordHash } : {}),
       ...(linkedSource?.authUserId ? { authUserId: linkedSource.authUserId } : {}),

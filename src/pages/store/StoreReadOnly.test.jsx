@@ -14,6 +14,12 @@ import UnifiedSchedule from './UnifiedSchedule'
 
 const mocked = vi.hoisted(() => ({ app: {} }))
 
+const { getStoreEmployeeSources } = vi.hoisted(() => ({ getStoreEmployeeSources: vi.fn() }))
+vi.mock('../../services/idosiApi', async (importOriginal) => ({
+  ...await importOriginal(),
+  apiGetStoreEmployeeSources: getStoreEmployeeSources,
+}))
+
 vi.mock('../../state/AppContext', async (importOriginal) => ({
   ...await importOriginal(),
   useApp: () => mocked.app,
@@ -167,7 +173,7 @@ describe('business-support store workspace permissions', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
-  it('directs linked-profile credential edits to the source while allowing profile updates', async () => {
+  it('keeps linked identity read-only and allows changing store compensation', async () => {
     const linked = {
       ...employee, linkedEmployeeId: 'VP-SOURCE', username: '', age: 24,
       startDate: '2026-08-18',
@@ -186,13 +192,49 @@ describe('business-support store workspace permissions', () => {
     expect(within(dialog).getByText('VP-SOURCE')).toBeTruthy()
     expect(within(dialog).queryByPlaceholderText('Ví dụ: nguyenvana')).toBeNull()
     expect(within(dialog).queryByPlaceholderText('Nhập mật khẩu mới nếu cần')).toBeNull()
-    fireEvent.change(within(dialog).getByDisplayValue(linked.name), { target: { value: 'Tên hồ sơ cập nhật' } })
+    expect(within(dialog).getByRole('region', { name: 'Thông tin hồ sơ gốc' }).querySelector('input')).toBeNull()
+    fireEvent.change(within(dialog).getByPlaceholderText('Nhập số tiền'), { target: { value: '28000' } })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu thay đổi' }))
 
-    await waitFor(() => expect(mocked.app.updateEmployee).toHaveBeenCalledWith(linked.id, expect.objectContaining({ name: 'Tên hồ sơ cập nhật' })))
+    await waitFor(() => expect(mocked.app.updateEmployee).toHaveBeenCalledWith(linked.id, expect.objectContaining({ hourlyRate: 28_000, employmentType: 'Full-Time' })))
+    expect(mocked.app.updateEmployee.mock.calls[0][1]).not.toHaveProperty('name')
     expect(mocked.app.updateEmployee.mock.calls[0][1]).not.toHaveProperty('username')
     expect(mocked.app.updateEmployee.mock.calls[0][1]).not.toHaveProperty('password')
     expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('loads the selected personnel directory and only submits store-specific values', async () => {
+    const office = { id: 'VP-001', name: 'Nhân viên nguồn VP', phone: '0901234567', cccd: '079203001234', address: 'Đường Mẫu' }
+    const support = { id: 'HTKD-001', name: 'Nhân viên nguồn HTKD' }
+    mocked.app.apiStatus = 'connected'
+    mocked.app.addEmployee.mockResolvedValue({ ok: true })
+    getStoreEmployeeSources.mockImplementation(async (_storeId, unit, { employeeId }) => {
+      if (employeeId) return { employee: office }
+      return { employees: unit === 'office' ? [office] : [support] }
+    })
+    renderPage(StoreEmployees)
+
+    fireEvent.click(screen.getByRole('button', { name: /Thêm nhân viên/i }))
+    const dialog = within(screen.getByRole('dialog'))
+    const mode = dialog.getByRole('combobox', { name: /Cách tạo nhân viên/ })
+    fireEvent.change(mode, { target: { value: 'business_support' } })
+    expect(await dialog.findByRole('option', { name: /Nhân viên nguồn HTKD/ })).toBeTruthy()
+    fireEvent.change(mode, { target: { value: 'office' } })
+    expect(await dialog.findByRole('option', { name: /Nhân viên nguồn VP/ })).toBeTruthy()
+    expect(dialog.queryByRole('option', { name: /Nhân viên nguồn HTKD/ })).toBeNull()
+    fireEvent.change(dialog.getByRole('combobox', { name: /Nhân viên Khối văn phòng/ }), { target: { value: office.id } })
+    const profile = within(await dialog.findByRole('region', { name: 'Thông tin hồ sơ gốc' }))
+    for (const value of [office.name, office.phone, office.cccd, office.address]) {
+      expect(profile.getByText(value)).toBeTruthy()
+    }
+    expect(profile.queryByRole('textbox')).toBeNull()
+    fireEvent.change(dialog.getByRole('combobox', { name: /Loại nhân viên/ }), { target: { value: 'Full-Time' } })
+    fireEvent.change(dialog.getByPlaceholderText('Nhập số tiền'), { target: { value: '31000' } })
+    fireEvent.click(dialog.getByRole('button', { name: 'Lưu nhân viên' }))
+    await waitFor(() => expect(mocked.app.addEmployee).toHaveBeenCalledWith({
+      id: expect.any(String), unit: 'store', storeId: store.id, linkedEmployeeId: office.id,
+      employmentType: 'Full-Time', hourlyRate: 31_000, status: 'Đang làm việc',
+    }))
   })
 
   it('opens saved store-employee CCCD images in the stable document frame', () => {

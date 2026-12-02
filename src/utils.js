@@ -3,6 +3,7 @@ import {
   defaultStoreTieredRates,
   effectiveStoreSalaryConfig,
   isHourlyStoreEmploymentType,
+  isLinkedHourlyStoreProfile,
   normalizeStoreEmploymentType,
   STORE_SALARY_CONFIG_IDENTIFIER_COLLISION,
 } from './domain/storeTieredPayroll.js'
@@ -174,6 +175,7 @@ export const resolveStoreEmployeeSalaryPolicy = (employee = {}, {
   salaryConfigs = [],
   period = '',
 } = {}) => {
+  if (isLinkedHourlyStoreProfile(employee)) return null
   if (!isStoreFullTimeEmployee(employee, store) && getPayBasis(employee) !== 'tiered-hourly') return null
   const employeeId = String(employee.id || employee.code || employee.employeeId || '').trim()
   let policy = salaryConfig || employee.salaryConfig || employee.salaryConfigSnapshot || null

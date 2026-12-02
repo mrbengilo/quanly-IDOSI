@@ -122,11 +122,12 @@ describe('Business Support store employee form', () => {
     expect(validateStoreEmployee(current, employees, 'STORE-001', false)).toContain('Mã nhân viên đã tồn tại.')
   })
 
-  it('links an Office or Business Support profile using only its hourly store rate', () => {
+  it.each(['Full-Time', 'Part-Time'])('links a %s store role at an hourly rate without sending source identity fields', (employmentType) => {
     const linkedForm = validForm({
       linkedEmployeeId: 'VP-001',
       name: 'Nhân viên văn phòng',
       salary: '25,000',
+      employmentType,
       baseSalary: '',
       startDate: '',
       age: '',
@@ -135,15 +136,14 @@ describe('Business Support store employee form', () => {
       password: '',
     })
     expect(validateStoreEmployee(linkedForm, [], '', false, { linkedEmployeeId: 'VP-001', requireIdentityImages: true })).toEqual([])
-    expect(buildStoreEmployeePayload(linkedForm, { storeId: store.id, store })).toMatchObject({
+    expect(buildStoreEmployeePayload(linkedForm, { storeId: store.id, store })).toEqual({
+      id: linkedForm.id,
       unit: 'store',
       storeId: store.id,
       linkedEmployeeId: 'VP-001',
-      employmentType: 'Part-Time',
-      salaryUnit: 'hour',
-      salary: 25_000,
+      employmentType,
       hourlyRate: 25_000,
-      baseSalary: null,
+      status: linkedForm.status,
     })
   })
 

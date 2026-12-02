@@ -164,6 +164,32 @@
   line-height: 1.55;
 }
 
+.linked-employee-profile {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 16px;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid #dce7df;
+  border-radius: 8px;
+  background: #f5f9f6;
+}
+
+.linked-employee-profile dt {
+  color: #52645a;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.linked-employee-profile dd {
+  margin: 3px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.linked-employee-profile__address {
+  grid-column: 1 / -1;
+}
+
 @media (max-width: 640px) {
   .order-group__totals {
     width: 100%;

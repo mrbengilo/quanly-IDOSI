@@ -74,4 +74,18 @@ describe('RoleSelectionPage', () => {
     await waitFor(() => expect(managerButton.disabled).toBe(false))
     expect(managerButton.classList.contains('is-pending')).toBe(false)
   })
+
+  it('distinguishes office and store profiles even though both use the employee role', async () => {
+    const office = { role: 'employee', label: 'Nhân viên văn phòng', employeeId: 'VP-01', storeId: 'OFFICE' }
+    const store = { role: 'employee', label: 'Nhân viên cửa hàng', employeeId: 'CH-01', storeId: 'S01', storeName: 'Cửa hàng Tô Ngọc Vân' }
+    mocked.session = { ...office, needsRoleSelection: true, availableRoles: [office, store] }
+    render(<MemoryRouter initialEntries={['/select-role']}><Routes>
+      <Route path="/select-role" element={<RoleSelectionPage />} />
+      <Route path="/employee/home" element={<h1>Trang nhân viên</h1>} />
+    </Routes></MemoryRouter>)
+    expect(screen.getByRole('button', { name: /Nhân viên văn phòng Chấm công/ })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /Nhân viên cửa hàng Cửa hàng Tô Ngọc Vân/ }))
+    expect(await screen.findByRole('heading', { name: 'Trang nhân viên' })).toBeTruthy()
+    expect(mocked.selectSessionRole).toHaveBeenCalledWith(store)
+  })
 })
