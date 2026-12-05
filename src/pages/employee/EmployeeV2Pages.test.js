@@ -271,7 +271,8 @@ describe('store employee current-shift orders', () => {
       'Nhân viên VP', 'Kỹ sư', 'Bác sĩ', 'Giáo viên', 'Học sinh/Sinh viên', 'Lao động', 'Nội trợ',
       'Buôn bán/kinh doanh', 'Tài xế', 'Giám đốc', 'Ca sỉ', 'Lao công', 'Bảo vệ', 'Công nhân', 'Khác',
     ]))
-    fireEvent.change(screen.getByLabelText(/^Tên khách hàng/u), { target: { value: 'Khách hỗ trợ mới' } })
+    fireEvent.change(screen.getByRole('textbox', { name: /^Tên khách hàng/u }), { target: { value: 'Khách hỗ trợ mới' } })
+    fireEvent.change(screen.getByRole('textbox', { name: 'Số điện thoại' }), { target: { value: '0901234567' } })
     fireEvent.change(screen.getByLabelText(/^Giới tính/u), { target: { value: 'Nữ' } })
     await chooseOccupation('Nhân viên VP')
     fireEvent.change(screen.getByLabelText(/^Biết qua kênh nào/u), { target: { value: 'Facebook' } })
@@ -284,7 +285,7 @@ describe('store employee current-shift orders', () => {
 
     await waitFor(() => expect(createOrder).toHaveBeenCalledWith(expect.objectContaining({
       employeeId: 'E01', storeId: 'S02', attendanceId: 'ATT-SUPPORT', shiftId: 'CA-SUPPORT', shiftName: 'Ca hỗ trợ',
-      amount: 35,
+      amount: 35, customerName: 'Khách hỗ trợ mới', customerPhone: '0901234567',
     })))
   }, 10_000)
 
