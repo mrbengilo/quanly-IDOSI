@@ -6018,8 +6018,8 @@ const fallbackEntityHistory = async ({
   return records
 }
 
-const resolveHistoryReadScope = async (request, db, context, url) => {
-  const user = await requireStateReadSession(request, db, context)
+const resolveHistoryReadScope = async (request, db, context, url, options) => {
+  const user = await requireStateReadSession(request, db, context, options)
   if (!['admin', 'business_support', 'store_manager', 'employee'].includes(user.role)) {
     throw new ApiError(403, 'ROLE_FORBIDDEN', 'Tài khoản không có quyền xem lịch sử này.')
   }
@@ -6054,12 +6054,12 @@ const getCustomerLookup = async (request, env, context, url) => {
   }
   let user, storeId = ''
   if (scope === 'global') {
-    user = await requireStateReadSession(request, db, context)
+    user = await requireStateReadSession(request, db, context, { compactSession: true })
     if (!['admin', 'business_support', 'store_manager'].includes(user.role)) {
       throw new ApiError(403, 'ROLE_FORBIDDEN', 'Chỉ Admin, Hỗ trợ KD và quản lý cửa hàng được tra cứu khách hàng toàn hệ thống.')
     }
   } else {
-    ;({ user, storeId } = await resolveHistoryReadScope(request, db, context, url))
+    ;({ user, storeId } = await resolveHistoryReadScope(request, db, context, url, { compactSession: true }))
   }
   const mode = url.searchParams.get('mode') || 'list'
   const field = url.searchParams.get('field') || 'phone'

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { apiGetCustomerLookup } from '../services/idosiApi'
 import { subscribeCustomerChanges, customerChangeSnapshot } from '../services/customerLookupSync'
-import { customerDirectory, customerPublicInfo, customerSuggestions, customerPurchaseStatus, customerPurchasedAtStore, customerMatchesHistoryQuery, customerOrderDetails } from '../domain/customerLookup'
+import { customerDirectory, filterCustomerDirectory, customerPublicInfo, customerSuggestions, customerPurchaseStatus, customerPurchasedAtStore, customerMatchesHistoryQuery, customerOrderDetails } from '../domain/customerLookup'
 
 export function useCustomerLookup({ app, storeId, scope = 'store', mode = 'list', field = 'phone', query = '', customerKey = '', offset = 0, enabled = true, revision = 0 }) {
   const remote = ['connected', 'connecting', 'syncing', 'error'].includes(app.apiStatus)
@@ -16,6 +16,7 @@ export function useCustomerLookup({ app, storeId, scope = 'store', mode = 'list'
   // advances stateVersion. Invalidate every customer read on that delta too,
   // without serializing order history into the request/cache identity.
   const identity = useMemo(() => ({ queryKey, orders: app.orders }), [queryKey, app.orders])
+  const customers = useMemo(() => !remote && ready ? customerDirectory(app.orders || []) : [], [app.orders, remote, ready])
   const [result, setResult] = useState({ identity: '', value: null, error: '' })
   useEffect(() => {
     if (!remote || !ready) return undefined
@@ -37,12 +38,12 @@ export function useCustomerLookup({ app, storeId, scope = 'store', mode = 'list'
   }
   if (remote) return result.identity === identity
     ? { ...result, loading: false } : { value: null, error: '', loading: true }
-  const customers = customerDirectory(app.orders || [], { query: mode === 'list' ? query : '' })
   if (mode === 'suggest') return { loading: false, error: '', value: { suggestions: customerSuggestions(customers, query, field, 10, app.stores) } }
   if (mode === 'status') return { loading: false, error: '', value: { ...customerPurchaseStatus(customers, query, field),
     hasSuggestions: customerSuggestions(customers, query, field, 1).length > 0 } }
   if (mode === 'list') {
-    const visible = scope === 'global' ? customers : customers.filter((customer) => customerPurchasedAtStore(customer, storeId))
+    const matches = filterCustomerDirectory(customers, query)
+    const visible = scope === 'global' ? matches : matches.filter((customer) => customerPurchasedAtStore(customer, storeId))
     return { loading: false, error: '', value: { customers: visible.slice(offset, offset + 20).map(customerPublicInfo), total: visible.length, limit: 20 } }
   }
   const contact = customers.find((candidate) => candidate.key === customerKey)

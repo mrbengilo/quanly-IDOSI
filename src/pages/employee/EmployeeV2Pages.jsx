@@ -1,6 +1,6 @@
 import { attendanceTaskShiftLock, TASK_SHIFT_LOCK_STATUS, taskIsAttendanceShiftObligation, taskProgressForObligations } from '../../domain/taskProgress'
 import { attendanceMatchesWindow, scheduleWindows, supportForScheduledWindow } from '../../domain/supportScheduling'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { CustomerNameInput, CustomerPhoneInput, CustomerPurchaseStatus } from '../../components/CustomerPhoneInput'
 import {
   Banknote,
@@ -586,86 +586,31 @@ export function EmployeeDashboardV2() {
   )
 }
 
-export function EmployeeOrdersPage() {
-  const app = useApp()
-  const [searchParams] = useSearchParams()
-  const { session, stores = [], orders = [], attendance = [], orderInformationOptions = [], apiStatus, createOrder, notify } = app
-  const employee = currentEmployeeForApp(app)
-  const [open, setOpen] = useState(false)
-  const [saving, setSaving] = useState(false)
-  const [formErrors, setFormErrors] = useState({})
+function EmployeeOrderCreateModal({ app, employeeId, openAttendance, workingStoreId, store, onClose }) {
+  const { orderInformationOptions = [], apiStatus, createOrder, notify } = app
   const [form, setForm] = useState(EMPTY_ORDER_FORM)
-  const [paymentFilterState, setPaymentFilterState] = useState({ key: '', value: 'all' })
-  const [amountFilterState, setAmountFilterState] = useState({ key: '', value: '' })
+  const [formErrors, setFormErrors] = useState({})
+  const [saving, setSaving] = useState(false)
   const orderRequestRef = useRef({ fingerprint: '', idempotencyKey: '' })
-  const employeeId = employeeKey(employee)
-  // The currently open attendance is the source of truth for the employee's
-  // operational store. This deliberately wins over a stale/home session after
-  // a support-transfer window has ended but before the employee checks out.
-  const openAttendance = employeeAttendance(attendance, employee, {
-    employees: app.employees,
-    stores,
-  }).find((record) => !record.checkOutAt && !record.checkOut)
-  const effectiveStoreId = effectiveEmployeeStoreId(session, employee)
-  const workingStoreId = String(openAttendance?.storeId || effectiveStoreId)
-  const store = storeForReference(stores, workingStoreId)
-  const rows = ordersForOpenAttendance(orders, employeeId, openAttendance, attendance, {
-    employees: app.employees,
-    stores,
-    shiftDefinitions: app.shiftDefinitions,
-  })
-  const totals = summarizeOrders(rows).totals
-  const requestedOrderId = String(searchParams.get('order') || '')
-  const paymentFilterKey = JSON.stringify([employeeId, workingStoreId, openAttendance?.id, requestedOrderId])
-  const paymentFilter = paymentFilterState.key === paymentFilterKey ? paymentFilterState.value : 'all'
-  const amountInput = amountFilterState.key === paymentFilterKey ? amountFilterState.value : ''
-  const amountFilter = parseOrderAmountFilter(amountInput)
-  const amountError = Number.isNaN(amountFilter) ? 'Nhập số tiền nguyên không âm, ví dụ 200,000.' : ''
-  const filteredRows = rows.filter((order) => orderMatchesFilters(order, {
-    paymentMethod: paymentFilter === 'all' ? '' : paymentFilter, amount: amountFilter,
-  }))
-  const filteredTotals = summarizeOrders(filteredRows).totals
-  const requestedOrderMatch = operationalIdentifierRecordMatch(rows, requestedOrderId, (order) => [order.id, order.code])
-  const requestedOrder = requestedOrderMatch.ambiguous ? null : requestedOrderMatch.record
-  const requestedOrderKey = String(requestedOrder?.id || '')
-  const occupations = activeOccupationLabels(orderInformationOptions)
-    .map((occupation) => ({ value: occupation, label: occupation }))
 
-  const openCreate = () => {
-    if (!openAttendance) {
-      notify('Bạn cần điểm danh vào ca trước khi tạo đơn hàng.', 'info')
-      return
-    }
-    orderRequestRef.current = { fingerprint: '', idempotencyKey: '' }
-    setFormErrors({})
-    setOpen(true)
-  }
-
-  const closeCreate = () => {
-    orderRequestRef.current = { fingerprint: '', idempotencyKey: '' }
-    setForm({ ...EMPTY_ORDER_FORM, items: [], customFields: [] })
-    setFormErrors({})
-    setOpen(false)
-  }
+  const occupations = useMemo(() => activeOccupationLabels(orderInformationOptions)
+    .map((occupation) => ({ value: occupation, label: occupation })), [orderInformationOptions])
 
   const updateForm = (field, value) => {
     setForm((current) => ({ ...current, [field]: value }))
     setFormErrors((current) => current[field] ? { ...current, [field]: '' } : current)
   }
 
-  useEffect(() => {
-    if (!requestedOrderKey) return undefined
-    const scrollTimer = window.setTimeout(() => {
-      document.getElementById(`order-${requestedOrderKey}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-    }, 0)
-    return () => window.clearTimeout(scrollTimer)
-  }, [requestedOrderKey])
+  const selectCustomer = ({ customerName, customerPhone }) => {
+    updateForm('customerName', customerName)
+    updateForm('customerPhone', customerPhone)
+  }
 
   const save = async () => {
     if (saving) return
     if (!openAttendance) {
       notify('Ca làm việc đã kết thúc hoặc chưa được mở. Vui lòng điểm danh lại trước khi tạo đơn hàng.', 'info')
-      setOpen(false)
+      onClose()
       return
     }
     let revenue = { amount: 0, normalAmount: 0 }, revenueError = ''
@@ -707,11 +652,87 @@ export function EmployeeOrdersPage() {
         notify(result?.message || 'Không thể tạo đơn hàng.', 'info')
         return
       }
-      closeCreate()
+      onClose()
+    } catch (error) {
+      notify(error?.message || 'Không thể tạo đơn hàng.', 'info')
     } finally {
       setSaving(false)
     }
   }
+
+  return (
+    <Modal open onClose={saving ? undefined : onClose} title={`Tạo đơn hàng • ${store?.name || 'IDOSI'}`} footer={<><Button variant="outline" disabled={saving} onClick={onClose}>Hủy</Button><Button icon={ShoppingCart} loading={saving} onClick={save}>LƯU ĐƠN</Button></>}>
+      <div className="form-grid" inert={saving}>
+        <Field label="Tên khách hàng" required error={formErrors.customerName}><CustomerNameInput app={app} storeId={workingStoreId} enabled={!saving} value={form.customerName} onChange={(event) => updateForm('customerName', event.target.value)} onSelect={selectCustomer} /></Field>
+        <Field label="Số điện thoại"><CustomerPhoneInput app={app} storeId={workingStoreId} enabled={!saving} value={form.customerPhone} onChange={(event) => updateForm('customerPhone', event.target.value)} onSelect={selectCustomer} /></Field>
+        <CustomerPurchaseStatus app={app} storeId={workingStoreId} enabled={!saving} customerName={form.customerName} phone={form.customerPhone} />
+        <Field label="Tuổi"><Input type="number" min="0" max="120" value={form.customerAge} onChange={(event) => updateForm('customerAge', event.target.value)} /></Field>
+        <Field label="Giới tính" required hint="Hỏi khách hoặc đoán." error={formErrors.gender}><Select value={form.gender} onChange={(event) => updateForm('gender', event.target.value)}><option value="">Chọn giới tính</option>{ORDER_GENDERS.map((item) => <option key={item}>{item}</option>)}</Select></Field>
+        <Field label="Nghề nghiệp" required hint="Hỏi khách hoặc đoán; dùng ô tìm kiếm trong danh sách." error={formErrors.occupation}><SearchableSelect aria-label="Nghề nghiệp" value={form.occupation} onChange={(event) => updateForm('occupation', event.target.value)} options={occupations} placeholder="Chọn" loading={['connecting', 'syncing'].includes(apiStatus)} error={apiStatus === 'error' ? 'Không thể tải danh sách nghề nghiệp.' : ''} /></Field>
+        <Field label="Biết qua kênh nào" required error={formErrors.acquisitionChannel}><Select value={form.acquisitionChannel} onChange={(event) => updateForm('acquisitionChannel', event.target.value)}><option value="">Chọn kênh</option>{ACQUISITION_CHANNELS.map((item) => <option key={item}>{item}</option>)}</Select></Field>
+        <div className="span-2"><OrderRevenueEditor options={orderInformationOptions} items={form.items} amount={form.amount} errors={formErrors} disabled={saving} onItemsChange={(items) => updateForm('items', items)} onAmountChange={(amount) => updateForm('amount', amount)} /></div>
+        <div className="span-2"><OrderCustomFieldsEditor options={orderInformationOptions} value={form.customFields} error={formErrors.customFields} disabled={saving} onChange={(customFields) => updateForm('customFields', customFields)} /></div>
+        <Field label="Hình thức thanh toán" required error={formErrors.paymentMethod}><Select value={form.paymentMethod} onChange={(event) => updateForm('paymentMethod', event.target.value)}><option value="">Chọn</option>{ORDER_PAYMENT_METHODS.map((method) => <option key={method} value={method}>{method}</option>)}</Select></Field>
+        <InfoNote>Đơn sẽ tự gắn với {openAttendance?.shiftName || openAttendance?.shift}, {store?.name || 'cửa hàng trực thuộc'} và thời gian tạo thực tế.</InfoNote>
+      </div>
+    </Modal>
+  )
+}
+
+export function EmployeeOrdersPage() {
+  const app = useApp()
+  const [searchParams] = useSearchParams()
+  const { session, stores = [], orders = [], attendance = [], notify } = app
+  const employee = currentEmployeeForApp(app)
+  const [open, setOpen] = useState(false)
+  const [paymentFilterState, setPaymentFilterState] = useState({ key: '', value: 'all' })
+  const [amountFilterState, setAmountFilterState] = useState({ key: '', value: '' })
+  const employeeId = employeeKey(employee)
+  // The currently open attendance is the source of truth for the employee's
+  // operational store. This deliberately wins over a stale/home session after
+  // a support-transfer window has ended but before the employee checks out.
+  const openAttendance = employeeAttendance(attendance, employee, {
+    employees: app.employees,
+    stores,
+  }).find((record) => !record.checkOutAt && !record.checkOut)
+  const effectiveStoreId = effectiveEmployeeStoreId(session, employee)
+  const workingStoreId = String(openAttendance?.storeId || effectiveStoreId)
+  const store = storeForReference(stores, workingStoreId)
+  const rows = ordersForOpenAttendance(orders, employeeId, openAttendance, attendance, {
+    employees: app.employees,
+    stores,
+    shiftDefinitions: app.shiftDefinitions,
+  })
+  const totals = summarizeOrders(rows).totals
+  const requestedOrderId = String(searchParams.get('order') || '')
+  const paymentFilterKey = JSON.stringify([employeeId, workingStoreId, openAttendance?.id, requestedOrderId])
+  const paymentFilter = paymentFilterState.key === paymentFilterKey ? paymentFilterState.value : 'all'
+  const amountInput = amountFilterState.key === paymentFilterKey ? amountFilterState.value : ''
+  const amountFilter = parseOrderAmountFilter(amountInput)
+  const amountError = Number.isNaN(amountFilter) ? 'Nhập số tiền nguyên không âm, ví dụ 200,000.' : ''
+  const filteredRows = rows.filter((order) => orderMatchesFilters(order, {
+    paymentMethod: paymentFilter === 'all' ? '' : paymentFilter, amount: amountFilter,
+  }))
+  const filteredTotals = summarizeOrders(filteredRows).totals
+  const requestedOrderMatch = operationalIdentifierRecordMatch(rows, requestedOrderId, (order) => [order.id, order.code])
+  const requestedOrder = requestedOrderMatch.ambiguous ? null : requestedOrderMatch.record
+  const requestedOrderKey = String(requestedOrder?.id || '')
+
+  const openCreate = () => {
+    if (!openAttendance) {
+      notify('Bạn cần điểm danh vào ca trước khi tạo đơn hàng.', 'info')
+      return
+    }
+    setOpen(true)
+  }
+
+  useEffect(() => {
+    if (!requestedOrderKey) return undefined
+    const scrollTimer = window.setTimeout(() => {
+      document.getElementById(`order-${requestedOrderKey}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    }, 0)
+    return () => window.clearTimeout(scrollTimer)
+  }, [requestedOrderKey])
 
   return (
     <div className="page order-list-page">
@@ -760,21 +781,8 @@ export function EmployeeOrdersPage() {
             : 'Hãy điểm danh vào ca trước khi xem và tạo đơn hàng.'}
         />}
       </Card>
-      <Modal open={open} onClose={closeCreate} title={`Tạo đơn hàng • ${store?.name || 'IDOSI'}`} footer={<><Button variant="outline" onClick={closeCreate}>Hủy</Button><Button icon={ShoppingCart} loading={saving} onClick={save}>LƯU ĐƠN</Button></>}>
-        <div className="form-grid">
-          <Field label="Tên khách hàng" required error={formErrors.customerName}><CustomerNameInput app={app} storeId={workingStoreId} enabled={open} value={form.customerName} onChange={(event) => updateForm('customerName', event.target.value)} onSelect={(customer) => { updateForm('customerName', customer.customerName); updateForm('customerPhone', customer.customerPhone) }} /></Field>
-          <Field label="Số điện thoại"><CustomerPhoneInput app={app} storeId={workingStoreId} enabled={open} value={form.customerPhone} onChange={(event) => updateForm('customerPhone', event.target.value)} onSelect={(customer) => { updateForm('customerName', customer.customerName); updateForm('customerPhone', customer.customerPhone) }} /></Field>
-          <CustomerPurchaseStatus app={app} storeId={workingStoreId} enabled={open} customerName={form.customerName} phone={form.customerPhone} />
-          <Field label="Tuổi"><Input type="number" min="0" max="120" value={form.customerAge} onChange={(event) => updateForm('customerAge', event.target.value)} /></Field>
-          <Field label="Giới tính" required hint="Hỏi khách hoặc đoán." error={formErrors.gender}><Select value={form.gender} onChange={(event) => updateForm('gender', event.target.value)}><option value="">Chọn giới tính</option>{ORDER_GENDERS.map((item) => <option key={item}>{item}</option>)}</Select></Field>
-          <Field label="Nghề nghiệp" required hint="Hỏi khách hoặc đoán; dùng ô tìm kiếm trong danh sách." error={formErrors.occupation}><SearchableSelect aria-label="Nghề nghiệp" value={form.occupation} onChange={(event) => updateForm('occupation', event.target.value)} options={occupations} placeholder="Chọn" loading={['connecting', 'syncing'].includes(apiStatus)} error={apiStatus === 'error' ? 'Không thể tải danh sách nghề nghiệp.' : ''} /></Field>
-          <Field label="Biết qua kênh nào" required error={formErrors.acquisitionChannel}><Select value={form.acquisitionChannel} onChange={(event) => updateForm('acquisitionChannel', event.target.value)}><option value="">Chọn kênh</option>{ACQUISITION_CHANNELS.map((item) => <option key={item}>{item}</option>)}</Select></Field>
-          <div className="span-2"><OrderRevenueEditor options={orderInformationOptions} items={form.items} amount={form.amount} errors={formErrors} disabled={saving} onItemsChange={(items) => updateForm('items', items)} onAmountChange={(amount) => updateForm('amount', amount)} /></div>
-          <div className="span-2"><OrderCustomFieldsEditor options={orderInformationOptions} value={form.customFields} error={formErrors.customFields} disabled={saving} onChange={(customFields) => updateForm('customFields', customFields)} /></div>
-          <Field label="Hình thức thanh toán" required error={formErrors.paymentMethod}><Select value={form.paymentMethod} onChange={(event) => updateForm('paymentMethod', event.target.value)}><option value="">Chọn</option>{ORDER_PAYMENT_METHODS.map((method) => <option key={method} value={method}>{method}</option>)}</Select></Field>
-          <InfoNote>Đơn sẽ tự gắn với {openAttendance?.shiftName || openAttendance?.shift}, {store?.name || 'cửa hàng trực thuộc'} và thời gian tạo thực tế.</InfoNote>
-        </div>
-      </Modal>
+      {open && <EmployeeOrderCreateModal app={app} employeeId={employeeId} openAttendance={openAttendance}
+        workingStoreId={workingStoreId} store={store} onClose={() => setOpen(false)} />}
     </div>
   )
 }

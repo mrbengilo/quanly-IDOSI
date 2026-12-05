@@ -16,7 +16,7 @@ function CustomerInput({ app, storeId, field, value, onChange, onSelect, enabled
   const [historyOpen, setHistoryOpen] = useState(false)
   const enough = (field === 'phone' ? customerPhone(value) : String(value || '').trim()).length >= 2
   const { value: result, error, loading } = useCustomerLookup({ app, storeId, mode: 'suggest', field, query: value,
-    enabled: enabled && enough })
+    enabled: enabled && focused && enough })
   const suggestions = result?.suggestions || []
   const expanded = focused && suggestions.length > 0
   const selectionVisible = enabled && selected?.storeId === storeId && selected.query === value
@@ -30,6 +30,9 @@ function CustomerInput({ app, storeId, field, value, onChange, onSelect, enabled
   }
   const keyDown = (event) => {
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setFocused(false); setActive(-1) }
+    if (['ArrowDown', 'ArrowUp'].includes(event.key) && !focused && enabled && enough) {
+      setFocused(true)
+    }
     if (['ArrowDown', 'ArrowUp'].includes(event.key) && suggestions.length) {
       event.preventDefault()
       setFocused(true)
@@ -64,7 +67,7 @@ function CustomerInput({ app, storeId, field, value, onChange, onSelect, enabled
     {selectionVisible && historyOpen && <CustomerPurchaseHistory key={`${storeId}:${selected.customer.key}`} app={app} storeId={storeId}
       customerKey={selected.customer.key} query={selected.query} field={field} onClose={() => setHistoryOpen(false)} />}
     <small id={`${id}-hint`} role="status">{error || (loading ? 'Đang tìm khách hàng…'
-      : enough && !suggestions.length ? 'Không có gợi ý phù hợp. Bạn có thể tiếp tục nhập khách hàng mới.'
+      : focused && enough && !suggestions.length ? 'Không có gợi ý phù hợp. Bạn có thể tiếp tục nhập khách hàng mới.'
         : `Nhập từ 2 ${field === 'phone' ? 'chữ số' : 'ký tự'} để xem gợi ý khách hàng trên toàn hệ thống.`)}</small>
   </span>
 }
@@ -77,7 +80,7 @@ export function CustomerPurchaseStatus({ app, storeId, customerName, phone, enab
   const query = field === 'phone' ? phone : customerName
   const { value, loading, error } = useCustomerLookup({ app, storeId, mode: 'status', field, query,
     enabled: enabled && Boolean(String(query || '').trim()) })
-  if (!String(query || '').trim()) return null
+  if (!enabled || !String(query || '').trim()) return null
   return <div className="span-2 customer-purchase-status" role="status">
     {loading ? 'Đang đối chiếu lịch sử mua hàng…' : error ? `Chưa xác định loại khách hàng: ${error}`
       : value && !value.hasPurchaseHistory && value.hasSuggestions ? 'Có khách hàng phù hợp. Chọn gợi ý hoặc tiếp tục nhập đầy đủ thông tin để đối chiếu.'
