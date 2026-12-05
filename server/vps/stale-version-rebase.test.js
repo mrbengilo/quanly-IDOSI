@@ -2,19 +2,20 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { createIdosiServer } from './server.mjs'
 
 const today = new Date().toISOString()
 const STORES = ['S0', 'S1']
 
-const withStores = async (run) => {
+const withStores = async (run, { backgroundSnapshotReads = false } = {}) => {
   const directory = await mkdtemp(resolve(tmpdir(), 'idosi-rebase-'))
   const { server, runtime } = createIdosiServer({
     databasePath: resolve(directory, 'state.sqlite'),
     imagesDirectory: resolve(directory, 'images'),
     bootstrapToken: 'rebase-fixture-bootstrap',
     automaticRevenueBonusEnabled: false,
+    backgroundSnapshotReads,
   })
   await new Promise((done) => server.listen(0, '127.0.0.1', done))
   const base = `http://127.0.0.1:${server.address().port}`
@@ -74,6 +75,35 @@ const orderCommand = (storeId, expectedVersion) => ({
     gender: 'Nữ', occupation: 'Buôn bán/kinh doanh', acquisitionChannel: 'Facebook',
   },
 })
+
+it('creates and replays an employee order when the background history queue is full', async () => {
+  await withStores(async ({ post, sessions, runtime }) => {
+    const history = vi.spyOn(runtime.database.snapshotReader, 'query')
+      .mockRejectedValue(new Error('Snapshot read queue is full.'))
+    try {
+      const readAttendance = runtime.database.database.prepare(
+        "SELECT value_json FROM state_entities WHERE scope_key='global' AND collection_key='attendance' AND record_id='A-E0'",
+      )
+      const before = readAttendance.get().value_json
+      const headers = {
+        authorization: sessions[0].authorization,
+        'idempotency-key': 'rebase-order-history-queue',
+      }
+      const command = orderCommand('S0', sessions[0].version)
+      const saved = await post('/api/command', command, headers)
+      expect(saved.status, JSON.stringify(saved.body.error)).toBe(201)
+      expect(saved.body.order).toMatchObject({ attendanceId: 'A-E0', code: 'STS0-00001' })
+      expect(readAttendance.get().value_json).toBe(before)
+      const retry = await post('/api/command', command, headers)
+      expect(retry.status).toBe(201)
+      expect(retry.body.order.id).toBe(saved.body.order.id)
+      expect(retry.headers.get('idempotency-replayed')).toBe('true')
+      expect(history).not.toHaveBeenCalled()
+    } finally {
+      history.mockRestore()
+    }
+  }, { backgroundSnapshotReads: true })
+}, 60_000)
 
 it('lets another store create an order with the version it loaded earlier', async () => {
   await withStores(async ({ post, sessions }) => {
