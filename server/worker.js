@@ -13178,7 +13178,7 @@ const cleanupAccountAvatarMutation = async (db, bucket, metaKey, context = {}, {
 
   let failedKeys
   try {
-    const current = await loadState(db, 'global')
+    const current = await loadStateCollections(db, 'global', ['accountSettings', 'employees', 'deletedEmployees'])
     const state = parseStoredJson(current?.value_json, {})
     const preservedKeys = new Set([
       ...claimedMarker.preservedKeys,
@@ -26517,7 +26517,9 @@ const executeCommand = async (request, env, context) => {
   })
   const body = await readJson(request)
   const updatesAccountAvatar = body.type === 'account_settings.update' && accountSettingsUpdatesAvatar(body)
-  const skipsAccountAvatarCleanup = body.type === 'account_settings.update' && !updatesAccountAvatar
+  // Order creation does not change avatar references or object storage.
+  const skipsAccountAvatarCleanup = body.type === 'order.create'
+    || (body.type === 'account_settings.update' && !updatesAccountAvatar)
   if (!skipsAccountAvatarCleanup) {
     // Mutation fences and retired-object cleanup are distinct durable queues.
     // Drain both in the same preflight so the client needs at most one safe,
