@@ -1428,9 +1428,6 @@ export class SqliteD1 {
     this.database.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;')
     applyMigrations(this.database, migrationsDirectory)
     this.snapshotReader = backgroundSnapshotReads ? new SnapshotReader(databasePath) : null
-    // The create snapshot reads open attendance and the single order needed
-    // to allocate its position. Keep it from waiting behind full history reads.
-    this.orderCreateSnapshotReader = backgroundSnapshotReads ? new SnapshotReader(databasePath) : null
     this.pendingSnapshots = new Map()
     this.dataFixResult = applyVpsDataFixes(this.database)
     if (this.dataFixResult.status === 'applied') {
@@ -1471,16 +1468,16 @@ export class SqliteD1 {
   // history to the operational window; empty loads the complete history.
   readStoreStateSnapshot(scope, storeId, actorEmployeeId = '', screen = '', period = '', operationalDate = '') {
     const windowed = Boolean(String(operationalDate || '').trim())
-    // Session/initial projections are bounded and must not wait for history.
-    // Operational reads (including a command's pre-write snapshot) may be
-    // expensive; their existing version/CAS guards still protect later writes.
+    // The create projection reads open attendance and an order position
+    // anchor. Read it with the identity projections to avoid worker startup
+    // and scheduling waits during a save.
     const normalizedScreen = String(screen || '').trim()
-    const authenticationScreen = ['session', 'session-identity', 'initial'].includes(normalizedScreen) || normalizedScreen.startsWith('initial-')
-    const reader = normalizedScreen === 'command-order-create' ? this.orderCreateSnapshotReader : this.snapshotReader
-    if (reader && !authenticationScreen) {
+    const foregroundRead = ['session', 'session-identity', 'initial', 'command-order-create'].includes(normalizedScreen)
+      || normalizedScreen.startsWith('initial-')
+    if (this.snapshotReader && !foregroundRead) {
       return this.readBackgroundSnapshot(storeStateSnapshotSql(screen, windowed),
         [scope, storeId, actorEmployeeId, period, String(operationalDate || '')],
-        `readStoreStateSnapshot:${screen || 'default'}:background`, reader)
+        `readStoreStateSnapshot:${screen || 'default'}:background`)
     }
     const records = measuredStatement('reads', () => (
       this.database.prepare(storeStateSnapshotSql(screen, windowed))
@@ -1528,7 +1525,7 @@ export class SqliteD1 {
     return decodeStateSnapshotRecords(records)
   }
 
-  readBackgroundSnapshot(sql, bindings, label, reader = this.snapshotReader) {
+  readBackgroundSnapshot(sql, bindings, label) {
     const head = measuredStatement('reads', () => (
       this.database.prepare(STATE_SNAPSHOT_HEAD_SQL).get(bindings[0])
     ), 'readSnapshot:head')
@@ -1537,7 +1534,7 @@ export class SqliteD1 {
     if (!pending) {
       // Share immutable SQL rows only. Hydration attaches mutable state and
       // persistence metadata to the decoded row, so every caller needs its own.
-      pending = measuredRowsRead(reader, sql, bindings, label)
+      pending = measuredRowsRead(this.snapshotReader, sql, bindings, label)
       this.pendingSnapshots.set(key, pending)
       const remove = () => { this.pendingSnapshots.delete(key) }
       void pending.then(remove, remove)
@@ -1740,7 +1737,6 @@ export class SqliteD1 {
 
   close() {
     this.snapshotReader?.close()
-    this.orderCreateSnapshotReader?.close()
     this.database.close()
   }
 }
