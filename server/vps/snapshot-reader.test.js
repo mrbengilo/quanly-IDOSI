@@ -164,6 +164,11 @@ it('keeps health and real login responsive during long SQLite reads and cold sal
     // A failed query must not poison subsequent reads.
     expect((await reader.query('SELECT 42 AS value', []))[0].value).toBe(42)
     const currentVersion = (await db.readStoreStateSnapshot('global', 'S1', 'E1', 'employee-orders')).row.version
+    const cleanupKey = 'account-avatars:mutation-cleanup:background-test'
+    const marker = JSON.stringify({ phase: 'prepared', status: 'pending', keys: [], preservedKeys: [] })
+    db.database.prepare('INSERT INTO system_metadata (meta_key, value_json, version, updated_at) VALUES (?, ?, 1, ?)')
+      .run(cleanupKey, marker, checkInAt)
+    const cleanupMarker = () => db.database.prepare('SELECT value_json FROM system_metadata WHERE meta_key = ?').get(cleanupKey)
     let reportsFinished = false
     const report = reader.query(`WITH RECURSIVE n(x) AS (
       VALUES(0) UNION ALL SELECT x+1 FROM n WHERE x < 8000000
@@ -178,6 +183,16 @@ it('keeps health and real login responsive during long SQLite reads and cold sal
     expect(saved.order).toMatchObject({ storeId: 'S1', employeeId: 'E1', attendanceId: 'A1' })
     expect(reportsFinished, 'order creation must finish while the reports reader is busy').toBe(false)
     expect((await post('/api/command', order, headers)).order.id).toBe(saved.order.id)
+    expect(cleanupMarker()?.value_json).toBe(marker)
+    const maintenance = await fetch(`${base}/api/command`, {
+      method: 'POST',
+      headers: { ...headers, 'content-type': 'application/json', 'idempotency-key': 'notification.mark_all_read:background-test' },
+      body: JSON.stringify({ type: 'notification.mark_all_read', expectedVersion: saved.version }),
+    })
+    expect(maintenance.status).toBe(503)
+    expect(await maintenance.json()).toMatchObject({ error: { code: 'ACCOUNT_AVATAR_CLEANUP_RETRY' } })
+    expect(cleanupMarker()).toBeUndefined()
+    expect(reportsFinished, 'avatar cleanup must read its references without waiting for report history').toBe(false)
     await report
     reader.close()
     await expect(reader.query('SELECT 1', [])).rejects.toThrow(/closed/iu)
