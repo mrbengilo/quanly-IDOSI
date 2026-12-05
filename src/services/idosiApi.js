@@ -2,6 +2,7 @@ const TOKEN_KEY = 'idosi-api-session-v1'
 const DEFAULT_TIMEOUT_MS = 12_000
 const LOGIN_TIMEOUT_MS = 30_000
 const STATE_READ_TIMEOUT_MS = 30_000
+const ORDER_CREATE_TIMEOUT_MS = 30_000
 const STATE_READ_RETRIES = 1
 const REVENUE_BONUS_LIVE_TIMEOUT_MS = 15_000
 const REVENUE_BONUS_PERIOD_TIMEOUT_MS = 20_000
@@ -282,6 +283,7 @@ export const apiCommand = (type, payload, {
   includeState = true,
 } = {}) => request('/api/command', {
   method: 'POST',
+  timeoutMs: type === 'order.create' ? ORDER_CREATE_TIMEOUT_MS : DEFAULT_TIMEOUT_MS,
   retries: type === 'order.create' ? 1 : 0,
   headers: { 'Idempotency-Key': idempotencyKey },
   body: {
