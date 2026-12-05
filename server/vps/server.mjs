@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { setImmediate as nextEventLoopTurn } from 'node:timers/promises'
 import { createServer } from 'node:http'
 import { resolve } from 'node:path'
@@ -93,6 +93,7 @@ export const createVpsRuntime = ({
   const database = createSqliteD1({ databasePath, migrationsDirectory, backgroundSnapshotReads })
   const env = {
     DB: database,
+    digestCommandSha256: (value) => createHash('sha256').update(value).digest('base64url'),
     IDENTITY_IMAGES: new ImageFileR2(imagesDirectory),
     ASSETS: createStaticAssets(staticDirectory),
     BOOTSTRAP_TOKEN: bootstrapToken,

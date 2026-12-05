@@ -3402,7 +3402,7 @@ export const projectSharedState = (
   return common
 }
 
-const requestHash = (value) => sha256(JSON.stringify(canonicalize(value)))
+const requestHash = (value, digest = sha256) => digest(JSON.stringify(canonicalize(value)))
 
 const jsonResponse = (body, status = 200, extraHeaders = {}) => {
   const candidateRequestId = typeof body?.requestId === 'string' ? body.requestId : ''
@@ -26554,7 +26554,12 @@ const executeCommand = async (request, env, context) => {
   // expectedVersion is concurrency metadata, not part of the intent. A client
   // that lost a response and retried after its known version advanced must get
   // the original receipt back instead of IDEMPOTENCY_KEY_REUSED.
-  const hash = await requestHash({ ...body, idempotencyKey: undefined, expectedVersion: undefined })
+  // The small order payload can be hashed on the VPS before yielding to
+  // Web Crypto's worker pool. D1 uses the same canonical SHA-256 fingerprint.
+  const orderDigest = body.type === 'order.create' && typeof env.digestCommandSha256 === 'function'
+    ? env.digestCommandSha256
+    : undefined
+  const hash = await requestHash({ ...body, idempotencyKey: undefined, expectedVersion: undefined }, orderDigest)
   const existingReceipt = await loadReceipt(db, user.user_id, idempotencyKey)
   const replay = replayReceipt(existingReceipt, hash)
   if (replay) return replay

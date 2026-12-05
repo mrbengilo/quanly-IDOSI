@@ -112,6 +112,41 @@ describe('IDOSI login resilience', () => {
   })
 })
 
+describe('IDOSI order save resilience', () => {
+  it('retries a timed-out create with the same key and payload', async () => {
+    vi.useFakeTimers()
+    const receipt = { ok: true, order: { id: 'ORDER-1' } }
+    const fetchMock = vi.fn()
+      .mockImplementationOnce((_path, { signal }) => new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true })
+      }))
+      .mockResolvedValueOnce({ ok: true, json: async () => receipt })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = apiCommand('order.create', { amount: 100000 }, { idempotencyKey: 'order:fixture-save' })
+    await vi.advanceTimersByTimeAsync(12_250)
+
+    await expect(result).resolves.toBe(receipt)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    const [[firstPath, first], [retryPath, retry]] = fetchMock.mock.calls
+    expect(first.signal.aborted).toBe(true)
+    expect(retryPath).toBe(firstPath)
+    expect(retry.headers['Idempotency-Key']).toBe('order:fixture-save')
+    expect(retry.body).toBe(first.body)
+  })
+
+  it('leaves a rejected order and an interrupted update for the caller to handle', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: false, status: 409, json: async () => ({ ok: false, error: { code: 'ATTENDANCE_NOT_OPEN' } }) })
+      .mockRejectedValueOnce(new TypeError('connection reset'))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(apiCommand('order.create', {})).rejects.toMatchObject({ code: 'ATTENDANCE_NOT_OPEN' })
+    await expect(apiCommand('order.update', {})).rejects.toMatchObject({ code: 'NETWORK_ERROR' })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+})
+
 describe('IDOSI pending API requests', () => {
   it('stays busy until all concurrent requests finish reading their response bodies', async () => {
     let resolveFirst

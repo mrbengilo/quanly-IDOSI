@@ -100,7 +100,7 @@ const requestOnce = async (path, {
   }
 }
 
-const retryableReadError = (error) => ['NETWORK_ERROR', 'TIMEOUT'].includes(error?.code)
+const retryableTransportError = (error) => ['NETWORK_ERROR', 'TIMEOUT'].includes(error?.code)
 
 const waitForRetry = (delayMs, signal) => new Promise((resolveRetry, rejectRetry) => {
   if (signal?.aborted) {
@@ -122,12 +122,14 @@ const waitForRetry = (delayMs, signal) => new Promise((resolveRetry, rejectRetry
 const request = async (path, options = {}) => {
   const { retries = 0, retryDelayMs = RETRY_DELAY_MS, ...requestOptions } = options
   const method = String(requestOptions.method || 'GET').toUpperCase()
-  const allowedRetries = ['GET', 'HEAD'].includes(method) ? Math.max(0, Number(retries) || 0) : 0
+  const idempotentOrder = method === 'POST' && path === '/api/command'
+    && requestOptions.body?.type === 'order.create' && requestOptions.headers?.['Idempotency-Key']
+  const allowedRetries = ['GET', 'HEAD'].includes(method) || idempotentOrder ? Math.max(0, Number(retries) || 0) : 0
   for (let attempt = 0; ; attempt += 1) {
     try {
       return await requestOnce(path, requestOptions)
     } catch (error) {
-      if (attempt >= allowedRetries || !retryableReadError(error)) throw error
+      if (attempt >= allowedRetries || !retryableTransportError(error)) throw error
       await waitForRetry(retryDelayMs, requestOptions.signal)
     }
   }
@@ -280,6 +282,7 @@ export const apiCommand = (type, payload, {
   includeState = true,
 } = {}) => request('/api/command', {
   method: 'POST',
+  retries: type === 'order.create' ? 1 : 0,
   headers: { 'Idempotency-Key': idempotencyKey },
   body: {
     type,

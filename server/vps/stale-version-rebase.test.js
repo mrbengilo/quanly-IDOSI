@@ -76,10 +76,17 @@ const orderCommand = (storeId, expectedVersion) => ({
   },
 })
 
-it('creates and replays an employee order when the background history queue is full', async () => {
+it('creates and replays an employee order while background reads and command digests are unavailable', async () => {
   await withStores(async ({ post, sessions, runtime }) => {
-    const history = vi.spyOn(runtime.database.snapshotReader, 'query')
+    const history = vi.spyOn(runtime.database, 'readBackgroundSnapshot')
       .mockRejectedValue(new Error('Snapshot read queue is full.'))
+    const webDigest = crypto.subtle.digest.bind(crypto.subtle)
+    const digest = vi.spyOn(crypto.subtle, 'digest').mockImplementation((algorithm, bytes) => {
+      if (new TextDecoder().decode(bytes).includes('"type":"order.create"')) {
+        return Promise.reject(new Error('Background digest is unavailable'))
+      }
+      return webDigest(algorithm, bytes)
+    })
     try {
       const readAttendance = runtime.database.database.prepare(
         "SELECT value_json FROM state_entities WHERE scope_key='global' AND collection_key='attendance' AND record_id='A-E0'",
@@ -100,6 +107,7 @@ it('creates and replays an employee order when the background history queue is f
       expect(retry.headers.get('idempotency-replayed')).toBe('true')
       expect(history).not.toHaveBeenCalled()
     } finally {
+      digest.mockRestore()
       history.mockRestore()
     }
   }, { backgroundSnapshotReads: true })
@@ -132,10 +140,13 @@ it('serves a burst of same-version orders without conflicts or duplicate codes',
   })
 }, 60_000)
 
-it('replays a lost response when the retry carries a newer expectedVersion', async () => {
-  await withStores(async ({ post, sessions }) => {
+it('replays a Web Crypto receipt with the native fingerprint and a newer expectedVersion', async () => {
+  await withStores(async ({ post, sessions, runtime }) => {
     const headers = { authorization: sessions[0].authorization, 'idempotency-key': 'rebase-lost-response-0001' }
+    const { digestCommandSha256 } = runtime.env
+    runtime.env.digestCommandSha256 = undefined
     const original = await post('/api/command', orderCommand('S0', sessions[0].version), headers)
+    runtime.env.digestCommandSha256 = digestCommandSha256
     expect(original.status).toBe(201)
     const retry = await post('/api/command', orderCommand('S0', original.body.version), headers)
     expect(retry.status).toBe(201)
