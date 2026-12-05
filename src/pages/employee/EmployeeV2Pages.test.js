@@ -263,6 +263,7 @@ describe('store employee current-shift orders', () => {
     fireEvent.click(screen.getByRole('button', { name: 'TẠO ĐƠN HÀNG' }))
     await screen.findByRole('dialog')
     expect(screen.getByRole('heading', { name: 'Tạo đơn hàng • Dosii KVC' })).toBeTruthy()
+    const scanAttendance = vi.spyOn(mocked.app.attendance, 'filter')
     const occupationInput = screen.getByRole('combobox', { name: 'Nghề nghiệp' })
     fireEvent.click(occupationInput)
     expect(screen.getByRole('listbox', { name: 'Nghề nghiệp - danh sách' })).toBeTruthy()
@@ -277,6 +278,8 @@ describe('store employee current-shift orders', () => {
     fireEvent.change(screen.getByLabelText(/^Số tiền/u), { target: { value: '35' } })
     chooseProduct()
     choosePaymentMethod()
+    expect(scanAttendance).not.toHaveBeenCalled()
+    scanAttendance.mockRestore()
     fireEvent.click(screen.getByRole('button', { name: 'LƯU ĐƠN' }))
 
     await waitFor(() => expect(createOrder).toHaveBeenCalledWith(expect.objectContaining({

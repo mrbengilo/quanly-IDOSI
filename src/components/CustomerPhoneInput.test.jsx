@@ -132,15 +132,21 @@ it.each([0, 1, 2, 3])('uses the same tag for %i purchases in order entry and sug
 })
 
 it('only queries phone suggestions after two digits and preserves typing and selection', async () => {
+  vi.useFakeTimers()
+  const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(300) })
   mocked.app.apiStatus = 'connected'
   mocked.read.mockResolvedValue({ suggestions: [{ key: 'phone:0901234567', customerName: 'Nguyễn Ánh', customerPhone: '0901234567', hasPurchaseHistory: true, isReturningCustomer: true }] })
   const change = vi.fn()
   const view = render(<CustomerPhoneInput app={mocked.app} storeId="S1" value="0" onChange={change} />)
+  await settle()
   expect(mocked.read).not.toHaveBeenCalled()
   view.rerender(<CustomerPhoneInput app={mocked.app} storeId="S1" value="090" onChange={change} />)
-  await waitFor(() => expect(mocked.read).toHaveBeenCalledWith(expect.objectContaining({ storeId: 'S1', mode: 'suggest', query: '090' })))
+  await settle()
+  expect(mocked.read).not.toHaveBeenCalled()
   fireEvent.focus(screen.getByRole('combobox'))
-  expect(await screen.findByRole('option', { name: /Nguyễn Ánh.*0901234567.*KH cũ/ })).toBeTruthy()
+  await settle()
+  expect(mocked.read).toHaveBeenCalledWith(expect.objectContaining({ storeId: 'S1', mode: 'suggest', query: '090' }))
+  expect(screen.getByRole('option', { name: /Nguyễn Ánh.*0901234567.*KH cũ/ })).toBeTruthy()
   fireEvent.change(screen.getByRole('combobox'), { target: { value: '0901234567' } })
   expect(change).toHaveBeenCalled()
   view.rerender(<CustomerPhoneInput app={mocked.app} storeId="S2" value="090" onChange={change} />)
