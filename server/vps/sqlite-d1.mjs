@@ -1428,6 +1428,7 @@ export class SqliteD1 {
     this.database.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;')
     applyMigrations(this.database, migrationsDirectory)
     this.snapshotReader = backgroundSnapshotReads ? new SnapshotReader(databasePath) : null
+    this.employeeOrdersSnapshotReader = backgroundSnapshotReads ? new SnapshotReader(databasePath) : null
     this.pendingSnapshots = new Map()
     this.dataFixResult = applyVpsDataFixes(this.database)
     if (this.dataFixResult.status === 'applied') {
@@ -1475,9 +1476,11 @@ export class SqliteD1 {
     const foregroundRead = ['session', 'session-identity', 'initial', 'command-order-create'].includes(normalizedScreen)
       || normalizedScreen.startsWith('initial-')
     if (this.snapshotReader && !foregroundRead) {
+      // Employee order entry must be accessible while reports read store history.
+      const reader = normalizedScreen === 'employee-orders' ? this.employeeOrdersSnapshotReader : this.snapshotReader
       return this.readBackgroundSnapshot(storeStateSnapshotSql(screen, windowed),
         [scope, storeId, actorEmployeeId, period, String(operationalDate || '')],
-        `readStoreStateSnapshot:${screen || 'default'}:background`)
+        `readStoreStateSnapshot:${screen || 'default'}:background`, reader)
     }
     const records = measuredStatement('reads', () => (
       this.database.prepare(storeStateSnapshotSql(screen, windowed))
@@ -1525,7 +1528,7 @@ export class SqliteD1 {
     return decodeStateSnapshotRecords(records)
   }
 
-  readBackgroundSnapshot(sql, bindings, label) {
+  readBackgroundSnapshot(sql, bindings, label, reader = this.snapshotReader) {
     const head = measuredStatement('reads', () => (
       this.database.prepare(STATE_SNAPSHOT_HEAD_SQL).get(bindings[0])
     ), 'readSnapshot:head')
@@ -1534,7 +1537,7 @@ export class SqliteD1 {
     if (!pending) {
       // Share immutable SQL rows only. Hydration attaches mutable state and
       // persistence metadata to the decoded row, so every caller needs its own.
-      pending = measuredRowsRead(this.snapshotReader, sql, bindings, label)
+      pending = measuredRowsRead(reader, sql, bindings, label)
       this.pendingSnapshots.set(key, pending)
       const remove = () => { this.pendingSnapshots.delete(key) }
       void pending.then(remove, remove)
@@ -1737,6 +1740,7 @@ export class SqliteD1 {
 
   close() {
     this.snapshotReader?.close()
+    this.employeeOrdersSnapshotReader?.close()
     this.database.close()
   }
 }

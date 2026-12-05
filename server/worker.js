@@ -2201,7 +2201,21 @@ const projectPayrollPeriodForEmployees = (period, visibleEmployeeIds) => {
   return { ...withoutRetiredKpiFields(period), ...(rows ? { rows: rows.map(withoutRetiredKpiRow) } : {}) }
 }
 
-const referencedOrderForNotification = (state, record) => {
+const notificationOrderIndex = (orders) => {
+  const byId = new Map()
+  const byCode = new Map()
+  for (const order of orders) {
+    for (const [index, field] of [[byId, 'id'], [byCode, 'code']]) {
+      const key = String(order[field] || '').trim()
+      if (!key) continue
+      if (!index.has(key)) index.set(key, [])
+      index.get(key).push(order)
+    }
+  }
+  return { byId, byCode }
+}
+
+const referencedOrderForNotification = (state, record, index) => {
   const orders = Array.isArray(state.orders) ? state.orders : []
   const stores = Array.isArray(state.stores) ? state.stores : []
   const references = (values) => [...new Set(values.map((value) => String(value || '').trim()).filter(Boolean))]
@@ -2230,7 +2244,8 @@ const referencedOrderForNotification = (state, record) => {
       || '',
   )
   const uniqueOrderByCode = (reference) => {
-    const matches = orders.filter((order) => String(order.code || '').trim() === reference)
+    const matches = index ? index.byCode.get(reference) || []
+      : orders.filter((order) => String(order.code || '').trim() === reference)
     if (matches.length === 1) return matches[0]
     for (const storeId of references([embeddedStoreId, storeIdFromCode(reference), genericStoreId])) {
       const scoped = matches.filter((order) => sameIdentifier(order.storeId, storeId))
@@ -2247,7 +2262,8 @@ const referencedOrderForNotification = (state, record) => {
     record.order?.id,
   ])
   for (const reference of idReferences) {
-    const matches = orders.filter((order) => String(order.id || '').trim() === reference)
+    const matches = index ? index.byId.get(reference) || []
+      : orders.filter((order) => String(order.id || '').trim() === reference)
     if (matches.length === 1) return matches[0]
   }
 
@@ -2272,7 +2288,7 @@ const referencedOrderForNotification = (state, record) => {
   return null
 }
 
-const canAccessNotification = (state, actor, record) => {
+const canAccessNotification = (state, actor, record, orderIndex) => {
   if (!isPlainRecord(record)) return false
   if (String(record.type || '').startsWith('support-transfer.')) {
     if (['admin', 'business_support'].includes(actor.role)) return true
@@ -2319,7 +2335,7 @@ const canAccessNotification = (state, actor, record) => {
   const storeId = String(actor.store_id || '')
   if (!employeeId || !storeId || (recordStoreId && !sameIdentifier(recordStoreId, storeId))) return false
   if (String(record.type || '').startsWith('order.')) {
-    const order = referencedOrderForNotification(state, record)
+    const order = referencedOrderForNotification(state, record, orderIndex?.())
     if (!order || !orderCreatedByEmployee(order, employeeId)) return false
   }
   return hasExplicitNotificationAudience(record)
@@ -3339,6 +3355,8 @@ export const projectSharedState = (
       void closedBy
       return [{ ...safePeriod, rows }]
     })
+    let orderIndex
+    const indexOrders = () => (orderIndex ??= notificationOrderIndex(Array.isArray(state.orders) ? state.orders : []))
     return {
       ...common,
       activeStoreId: storeId || null,
@@ -3359,7 +3377,7 @@ export const projectSharedState = (
       supportTransfers: ownSupportTransfers,
       orders: filterArray(state, 'orders', (record) => orderCreatedByEmployee(record, employeeId)),
       expenseEntries: own('expenseEntries'),
-      notifications: filterArray(state, 'notifications', (record) => canAccessNotification(state, user, record))
+      notifications: filterArray(state, 'notifications', (record) => canAccessNotification(state, user, record, indexOrders))
         .map((record) => projectNotificationForActor(record, user)),
       officeAdjustments: own('officeAdjustments'),
       salaryAdjustments: own('salaryAdjustments'),

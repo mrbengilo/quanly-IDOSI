@@ -1,7 +1,6 @@
 import { attendanceTaskShiftLock, TASK_SHIFT_LOCK_STATUS, taskIsAttendanceShiftObligation, taskProgressForObligations } from '../../domain/taskProgress'
 import { attendanceMatchesWindow, scheduleWindows, supportForScheduledWindow } from '../../domain/supportScheduling'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { CustomerNameInput, CustomerPhoneInput, CustomerPurchaseStatus } from '../../components/CustomerPhoneInput'
 import {
   Banknote,
   CalendarDays,
@@ -601,11 +600,6 @@ function EmployeeOrderCreateModal({ app, employeeId, openAttendance, workingStor
     setFormErrors((current) => current[field] ? { ...current, [field]: '' } : current)
   }
 
-  const selectCustomer = ({ customerName, customerPhone }) => {
-    updateForm('customerName', customerName)
-    updateForm('customerPhone', customerPhone)
-  }
-
   const save = async () => {
     if (saving) return
     if (!openAttendance) {
@@ -663,9 +657,8 @@ function EmployeeOrderCreateModal({ app, employeeId, openAttendance, workingStor
   return (
     <Modal open onClose={saving ? undefined : onClose} title={`Tạo đơn hàng • ${store?.name || 'IDOSI'}`} footer={<><Button variant="outline" disabled={saving} onClick={onClose}>Hủy</Button><Button icon={ShoppingCart} loading={saving} onClick={save}>LƯU ĐƠN</Button></>}>
       <div className="form-grid" inert={saving}>
-        <Field label="Tên khách hàng" required error={formErrors.customerName}><CustomerNameInput app={app} storeId={workingStoreId} enabled={!saving} value={form.customerName} onChange={(event) => updateForm('customerName', event.target.value)} onSelect={selectCustomer} /></Field>
-        <Field label="Số điện thoại"><CustomerPhoneInput app={app} storeId={workingStoreId} enabled={!saving} value={form.customerPhone} onChange={(event) => updateForm('customerPhone', event.target.value)} onSelect={selectCustomer} /></Field>
-        <CustomerPurchaseStatus app={app} storeId={workingStoreId} enabled={!saving} customerName={form.customerName} phone={form.customerPhone} />
+        <Field label="Tên khách hàng" required error={formErrors.customerName}><Input autoComplete="off" value={form.customerName} onChange={(event) => updateForm('customerName', event.target.value)} /></Field>
+        <Field label="Số điện thoại"><Input type="tel" autoComplete="off" value={form.customerPhone} onChange={(event) => updateForm('customerPhone', event.target.value)} /></Field>
         <Field label="Tuổi"><Input type="number" min="0" max="120" value={form.customerAge} onChange={(event) => updateForm('customerAge', event.target.value)} /></Field>
         <Field label="Giới tính" required hint="Hỏi khách hoặc đoán." error={formErrors.gender}><Select value={form.gender} onChange={(event) => updateForm('gender', event.target.value)}><option value="">Chọn giới tính</option>{ORDER_GENDERS.map((item) => <option key={item}>{item}</option>)}</Select></Field>
         <Field label="Nghề nghiệp" required hint="Hỏi khách hoặc đoán; dùng ô tìm kiếm trong danh sách." error={formErrors.occupation}><SearchableSelect aria-label="Nghề nghiệp" value={form.occupation} onChange={(event) => updateForm('occupation', event.target.value)} options={occupations} placeholder="Chọn" loading={['connecting', 'syncing'].includes(apiStatus)} error={apiStatus === 'error' ? 'Không thể tải danh sách nghề nghiệp.' : ''} /></Field>

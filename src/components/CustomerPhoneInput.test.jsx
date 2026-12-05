@@ -207,43 +207,25 @@ it('does not label a customer new while loading, after an error, or from an outd
   expect(await screen.findByText('KH mới')).toBeTruthy()
 })
 
-it('fills a customer purchased only at another store into the create dialog as KH mới without saving', () => {
-  const employee = { id: 'E1', name: 'Employee', storeId: 'S1' }
-  mocked.app = { ...mocked.app, activeStoreId: 'S1', currentEmployee: employee, employees: [employee],
-    session: { role: 'employee', employeeId: 'E1', storeId: 'S1' },
-    orders: [{ id: 'O1', storeId: 'S2', customerName: 'Đặng Ánh', customerPhone: '0901234567', amount: 100000 }],
-    stores: [{ id: 'S1', name: 'Home' }], attendance: [{ id: 'A1', employeeId: 'E1', storeId: 'S1', checkInAt: '2026-10-30T08:00:00+07:00', date: '2026-10-30' }],
-    createOrder: vi.fn(), notify: vi.fn() }
-  render(<MemoryRouter><EmployeeOrdersPage /></MemoryRouter>)
-  fireEvent.click(screen.getByRole('button', { name: /Tạo đơn hàng/i }))
-  const name = screen.getByRole('combobox', { name: /Tên khách hàng/ })
-  fireEvent.change(name, { target: { value: 'dang' } })
-  fireEvent.click(screen.getByRole('option', { name: /Đặng Ánh/ }))
-  expect(name.value).toBe('Đặng Ánh')
-  expect(screen.getByRole('combobox', { name: /Số điện thoại/ }).value).toBe('0901234567')
-  expect(screen.getByText('KH mới')).toBeTruthy()
-  fireEvent.click(screen.getByRole('button', { name: /Xem lịch sử mua hàng/ }))
-  const history = screen.getByRole('dialog', { name: 'Lịch sử mua hàng' })
-  expect(within(history).getByText('S2')).toBeTruthy()
-  expect(within(history).getByText('O1')).toBeTruthy()
-  fireEvent.click(within(history).getByRole('button', { name: 'Đóng' }))
-  expect(screen.getByRole('dialog', { name: /Tạo đơn hàng/ })).toBeTruthy()
-  expect(name.value).toBe('Đặng Ánh')
-  expect(mocked.app.createOrder).not.toHaveBeenCalled()
-})
-
-it('wires phone suggestions to the employee open support attendance store', async () => {
+it('accepts manual customer details without customer reads while creating an order', async () => {
+  vi.useFakeTimers()
   const employee = { id: 'E1', name: 'Employee', storeId: 'S1' }
   mocked.app = { ...mocked.app, activeStoreId: 'S1', currentEmployee: employee, employees: [employee],
     session: { role: 'employee', employeeId: 'E1', storeId: 'S1' }, orders: [],
     stores: [{ id: 'S1', name: 'Home' }, { id: 'S2', name: 'Support' }],
     attendance: [{ id: 'A1', employeeId: 'E1', storeId: 'S2', checkInAt: '2026-10-30T08:00:00+07:00', date: '2026-10-30' }], notify: vi.fn() }
-  mocked.read.mockResolvedValue({ suggestions: [{ customerPhone: '0999999999' }] })
   const view = render(<MemoryRouter><EmployeeOrdersPage /></MemoryRouter>)
   fireEvent.click(screen.getByRole('button', { name: /Tạo đơn hàng/i }))
   // Keep order creation local; only exercise the read request once the dialog is open.
   mocked.app.apiStatus = 'connected'
   view.rerender(<MemoryRouter><EmployeeOrdersPage /></MemoryRouter>)
-  fireEvent.change(screen.getByRole('combobox', { name: /Số điện thoại/ }), { target: { value: '099' } })
-  await waitFor(() => expect(mocked.read).toHaveBeenCalledWith(expect.objectContaining({ storeId: 'S2', mode: 'suggest', query: '099' })))
+  const name = screen.getByRole('textbox', { name: /Tên khách hàng/u })
+  const phone = screen.getByRole('textbox', { name: 'Số điện thoại' })
+  fireEvent.change(name, { target: { value: 'Đặng Ánh' } })
+  fireEvent.change(phone, { target: { value: '0901234567' } })
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+  expect(name.value).toBe('Đặng Ánh')
+  expect(phone.value).toBe('0901234567')
+  expect(mocked.read).not.toHaveBeenCalled()
+  expect(mocked.metadata).not.toHaveBeenCalled()
 })

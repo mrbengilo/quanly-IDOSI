@@ -125,6 +125,8 @@ describe('IDOSI order save resilience', () => {
 
     const result = apiCommand('order.create', { amount: 100000 }, { idempotencyKey: 'order:fixture-save' })
     await vi.advanceTimersByTimeAsync(12_250)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(18_000)
 
     await expect(result).resolves.toBe(receipt)
     expect(fetchMock).toHaveBeenCalledTimes(2)

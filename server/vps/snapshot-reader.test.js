@@ -26,6 +26,7 @@ it('keeps health and real login responsive during long SQLite reads and cold sal
     return payload
   }
   try {
+    const checkInAt = new Date().toISOString()
     await post('/api/bootstrap', {
       username: 'background.admin', password: 'synthetic-background-test-password',
       initialState: { stores: [{ id: 'S1' }, { id: 'S2' }],
@@ -35,6 +36,8 @@ it('keeps health and real login responsive during long SQLite reads and cold sal
           { id: 'M1', storeId: 'S1', unit: 'store_manager', role: 'store_manager', status: 'Đang làm việc' },
           { id: 'H1', storeId: 'BUSINESS_SUPPORT', unit: 'business_support', role: 'business_support', status: 'Đang làm việc' },
         ],
+        attendance: [{ id: 'A1', storeId: 'S1', employeeId: 'E1', checkInAt,
+          checklistSnapshot: { source: 'work-catalog', storeChecklistRepairVersion: 1, tasks: [] } }],
         tasks: [{ id: 'T1', storeId: 'S1', employeeId: 'E1' }, { id: 'T2', storeId: 'S2', employeeId: 'E2' }],
         orders: [{ id: 'O1', storeId: 'S1', employeeId: 'E1', amount: 100, createdAt: '2026-11-17T01:00:00Z' },
           { id: 'O2', storeId: 'S2', employeeId: 'E2', amount: 200, createdAt: '2026-11-17T01:00:00Z' }],
@@ -52,6 +55,7 @@ it('keeps health and real login responsive during long SQLite reads and cold sal
       await post('/api/command', { type: 'user.create', payload: { ...account, password, displayName: account.username } },
         { authorization: `Bearer ${admin.token}`, 'idempotency-key': `background-create-${account.employeeId}` })
     }
+    const employee = await post('/api/login', { username: 'background.employee', password })
     let finished = false
     const slow = db.snapshotReader.query(`WITH RECURSIVE n(x) AS (
       VALUES(0) UNION ALL SELECT x+1 FROM n WHERE x < 8000000
@@ -70,12 +74,15 @@ it('keeps health and real login responsive during long SQLite reads and cold sal
       db.readOrderSummaryRows({ storeId: 'S1', period: '2026-11' }),
       db.readSalesOverviewRows({ storeIds: ['s1', 's2'], period: '2026-11' }),
     ]).then((rows) => { overviewFinished = true; return rows })
-    const storeScreens = ['employee-home', 'employee-orders', 'command-order', 'command-attendance']
+    const storeScreens = ['employee-home', 'command-order', 'command-attendance']
     let storesFinished = false
     const stores = Promise.all(storeScreens.map(screen => db.readStoreStateSnapshot(
       'global', 'S1', 'E1', screen, '', screen === 'command-attendance' ? '2026-11-17' : '',
     ))).then(rows => { storesFinished = true; return rows })
     const bonus = db.readRevenueBonusStateSnapshot('global', 'S1', '2026-11-17')
+    const employeeOrders = await db.readStoreStateSnapshot('global', 'S1', 'E1', 'employee-orders')
+    expect(finished, 'employee orders must load while the reports reader is busy').toBe(false)
+    expect(employeeOrders.entities.some(({ collection_key: key }) => key === 'orders')).toBe(true)
     const health = await fetch(`${base}/api/health`)
     expect(health.status).toBe(200)
     await health.arrayBuffer()
@@ -156,6 +163,22 @@ it('keeps health and real login responsive during long SQLite reads and cold sal
       .rejects.toMatchObject({ status: 500, code: 'STATE_ENTITY_CORRUPT' })
     // A failed query must not poison subsequent reads.
     expect((await reader.query('SELECT 42 AS value', []))[0].value).toBe(42)
+    const currentVersion = (await db.readStoreStateSnapshot('global', 'S1', 'E1', 'employee-orders')).row.version
+    let reportsFinished = false
+    const report = reader.query(`WITH RECURSIVE n(x) AS (
+      VALUES(0) UNION ALL SELECT x+1 FROM n WHERE x < 8000000
+    ) SELECT sum(x) AS total FROM n`, []).then(() => { reportsFinished = true })
+    const order = {
+      type: 'order.create', expectedVersion: currentVersion,
+      payload: { storeId: 'S1', amount: 100_000, customerName: 'Khách thử nghiệm', paymentMethod: 'Chuyển khoản',
+        gender: 'Nữ', occupation: 'Buôn bán/kinh doanh', acquisitionChannel: 'Facebook' },
+    }
+    const headers = { authorization: `Bearer ${employee.token}`, 'idempotency-key': 'order.create:background-employee-order' }
+    const saved = await post('/api/command', order, headers)
+    expect(saved.order).toMatchObject({ storeId: 'S1', employeeId: 'E1', attendanceId: 'A1' })
+    expect(reportsFinished, 'order creation must finish while the reports reader is busy').toBe(false)
+    expect((await post('/api/command', order, headers)).order.id).toBe(saved.order.id)
+    await report
     reader.close()
     await expect(reader.query('SELECT 1', [])).rejects.toThrow(/closed/iu)
   } finally {
